@@ -215,7 +215,7 @@ class ReconcileEngine:
                 )
                 self._verify_unknown(operation_id, attempt_id, adapter)
             else:
-                matched, reason = self._semantic_match(intent, result.data)
+                matched, reason = self._semantic_match(intent, result.data, op["token"])
                 self.ledger.set_attempt_state(
                     attempt_id,
                     AttemptState.SUCCEEDED,
@@ -409,13 +409,13 @@ class ReconcileEngine:
             return
 
         if found:
-            matched, reason = self._semantic_match(intent, evidence)
-            if not matched:
-                self.escalate(operation_id, f"readback_semantic_mismatch:{reason}")
-                return
             fresh, fresh_reason = self._evidence_freshness(result, intent)
             if not fresh:
                 self.escalate(operation_id, fresh_reason)
+                return
+            matched, reason = self._semantic_match(intent, evidence, op["token"])
+            if not matched:
+                self.escalate(operation_id, f"readback_semantic_mismatch:{reason}")
                 return
             if attempt_state is AttemptState.UNKNOWN:
                 self.ledger.set_attempt_state(
@@ -517,18 +517,36 @@ class ReconcileEngine:
         return op
 
     @staticmethod
-    def _semantic_match(intent: Intent, data: dict[str, Any]) -> tuple[bool, str]:
-        if not data:
-            return True, "no_fields"
-        if "entity" in data and data["entity"] != intent.entity:
+    def _semantic_match(
+        intent: Intent, data: Any, idempotency_key: str | None = None
+    ) -> tuple[bool, str]:
+        if not isinstance(data, dict):
+            return False, "invalid_payload"
+        required = ["entity", "target"]
+        if intent.amount is not None:
+            required.append("amount")
+        for field_name in required:
+            if field_name not in data or data[field_name] is None:
+                return False, f"missing_{field_name}"
+        if data["entity"] != intent.entity:
             return False, "entity mismatch"
-        if "target" in data and data["target"] != intent.target:
+        if data["target"] != intent.target:
             return False, "target mismatch"
-        if "amount" in data and data["amount"] is not None:
-            if intent.amount is None:
+        if intent.amount is None:
+            if data.get("amount") is not None:
                 return False, "unexpected amount"
-            if abs(float(data["amount"]) - float(intent.amount)) > 1e-9:
+        else:
+            try:
+                amount_ok = abs(float(data["amount"]) - float(intent.amount)) <= 1e-9
+            except (TypeError, ValueError):
                 return False, "amount mismatch"
+            if not amount_ok:
+                return False, "amount mismatch"
+        expected_currency = intent.args.get("currency") if isinstance(intent.args, dict) else None
+        if expected_currency is not None and "currency" in data and data["currency"] != expected_currency:
+            return False, "currency mismatch"
+        if idempotency_key is not None and "idempotency_key" in data and data["idempotency_key"] != idempotency_key:
+            return False, "idempotency_key mismatch"
         return True, "ok"
 
     def snapshot(self, operation_id: str) -> dict[str, Any]:

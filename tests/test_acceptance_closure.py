@@ -230,6 +230,18 @@ def test_fresh_not_found_readback_allows_safe_retry(make_engine, clock):
     ledger.close()
 
 
+def test_payment_native_replay_returns_same_effect(clock):
+    api = PaymentAPI(now_fn=clock)
+    intent = refund_intent()
+    first = api.execute(intent, "replay-key")
+    replay = api.execute(intent, "replay-key")
+    assert replay.effect_id == first.effect_id
+    assert len(api.records) == 1
+    other = api.execute(intent, "different-key")
+    assert other.effect_id != first.effect_id
+    assert len(api.records) == 2
+
+
 def test_provider_idempotency_replay_expires_at_ttl_boundary(clock):
     api = PaymentAPI(idempotency_ttl_seconds=60.0, now_fn=clock)
     intent = refund_intent()
@@ -419,4 +431,54 @@ def test_authorize_non_candidate_is_rejected(make_engine):
     begun = engine.begin(refund_intent(), "ac14-non-candidate")
     with pytest.raises(ValueError):
         engine.authorize_conflict_dispatch(begun.operation_id, "not needed")
+    ledger.close()
+
+
+class StaticSuccessAdapter:
+    name = "refund_payment"
+    has_readback = True
+
+    def __init__(self, data) -> None:
+        self.data = data
+        self.calls = 0
+
+    def execute(self, intent, idempotency_key):
+        self.calls += 1
+        return AdapterResult(success=True, effect_id="fx-1", data=self.data)
+
+    def readback(self, intent, idempotency_key):
+        return None
+
+
+@pytest.mark.parametrize(
+    ("label", "data", "args"),
+    [
+        ("empty", {}, None),
+        ("none-data", None, None),
+        ("missing-amount", {"entity": "cust-ac6", "target": "acct-ac6"}, None),
+        (
+            "wrong-currency",
+            {"entity": "cust-ac6", "target": "acct-ac6", "amount": 25.0, "currency": "EUR"},
+            {"currency": "USD"},
+        ),
+        (
+            "wrong-idempotency-key",
+            {"entity": "cust-ac6", "target": "acct-ac6", "amount": 25.0, "idempotency_key": "WRONG"},
+            None,
+        ),
+        (
+            "malformed-amount",
+            {"entity": "cust-ac6", "target": "acct-ac6", "amount": "abc"},
+            None,
+        ),
+    ],
+)
+def test_insufficient_success_payload_never_confirms(make_engine, label, data, args):
+    ledger, engine = make_engine(f"semantic-{label}.db")
+    adapter = StaticSuccessAdapter(data)
+    intent = Intent("refund_payment", "cust-ac6", "acct-ac6", 25.0, args or {})
+    begun = engine.begin(intent, f"semantic-{label}")
+    snap = engine.execute(begun.operation_id, adapter)
+    assert snap["operation"]["state"] == OperationState.ESCALATED.value
+    assert adapter.calls == 1
     ledger.close()

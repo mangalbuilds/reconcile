@@ -25,9 +25,9 @@ Installed key packages: `mcp==2.3.0`, `fastapi==0.167.0`, `uvicorn==0.56.0`,
 Observed:
 
 ```
-........................................................................ [ 91%]
-.......                                                                  [100%]
-79 passed in 0.90s
+........................................................................ [ 83%]
+..............                                                           [100%]
+86 passed in 0.83s
 ```
 
 Coverage includes: normal success, lost response -> readback, timeout before ->
@@ -287,7 +287,7 @@ direct evidence is missing; it should not be quoted as a full pass.
 | AC-4 | PASS | Crash-after leaves DISPATCHED (`reconcile/engine.py:148-150`); recovery maps marker/no-marker to UNKNOWN/ABORTED (`reconcile/ledger.py:399-423`); core crash test and real subprocess SIGKILL adversarial test recover and confirm with effect count still 1 | Local simulated/durable test services, not a real provider crash |
 | AC-5 | PASS | Atomic `BEGIN IMMEDIATE` claim with lease/fence (`reconcile/ledger.py:278-310`); engine raises `ClaimBusy` when another owner holds the claim (`reconcile/engine.py:124-126`); claim and concurrent-worker tests show one effect | Cross-process behavior depends on the shared SQLite WAL database |
 | AC-6 | PASS | Engine validates readback timestamp/version before confirming or permitting retry (`reconcile/engine.py:312-383`, `385-449`): missing/invalid/conflicting timestamps, stale age over the 30s default max-age, future timestamps beyond skew, missing semantic fields, and missing/invalid/conflicting versions escalate. Adversarial closure tests cover the exact max-age boundary (fresh at 30s, stale at 31s), stale not-found (retry blocked), and fresh not-found (safe retry allowed) | Freshness is based on provider-observed timestamps with an injectable engine clock; simulated providers only |
-| AC-7 | PASS | Execute/readback semantic checks compare entity/target/amount and escalate on mismatch (`reconcile/engine.py:218-231`, `412-420`); direct execute-mismatch and unknown-readback-mismatch tests assert ESCALATED, not CONFIRMED | Checks only fields that are present; target mismatch is code-covered but amount mismatch is the directly tested case |
+| AC-7 | PASS | Execute/readback semantic checks now require entity/target (+amount when applicable), safely parse amount, and check currency/idempotency-key when present; malformed/non-dict payloads mismatch instead of raising or confirming (`reconcile/engine.py` `_semantic_match`, execute/readback call sites). Direct mismatch, unknown-readback mismatch, and insufficient-payload regression tests assert ESCALATED, not CONFIRMED | Currency/identity are checked when the intent/provider supplies them; amount/target mismatch are the directly tested cases |
 | AC-8 | PASS | Generic adapter errors after dispatch become UNKNOWN and are verified or escalated (`reconcile/engine.py:151-157`, `202-215`); `None`/raising readback escalates and blocks retry (`reconcile/engine.py:246-272`); unavailable/raising/unsafe-retry tests pass | “Destination unavailable” is modeled by simulated faults/errors, not a real network/provider outage |
 | AC-9 | PASS | Identical legitimate repeats with distinct client keys create distinct operations and both execute (`tests/test_core.py:94-101`); benchmark duplicate-request C row has 0 duplicates because it reuses the same operation, a different case | Repeat intent is represented by a distinct key, not an explicit `repeat=true` flag |
 | AC-10 | PASS | Deterministic core/acceptance tests pass with AI unset (46), explicitly disabled with unreachable Ollama (46), and with AI enabled but Ollama unreachable (41 core/closure tests); engine has no model dependency and AC-6 now passes | Simulated providers/models only; no real provider outage tested |
@@ -360,6 +360,58 @@ Bounded, non-destructive checks only; no secrets were requested or printed.
 - P2 static fixes: header/refresh label now reads **Live demo**, and the scenario select is disabled while a run is in progress (`scenarioSelect.disabled = busy`), preventing selector/result mismatch during rapid switching.
 - Regression: Ruff clean; pytest **79 passed**; standalone MCP **1 passed**; benchmark regenerated (exit 0) with local endpoint equality.
 - Browser (local fixed UI): all 7 scenarios settled correctly; disabled-aware rapid sampler 77 samples/0 mismatches/0 JS exceptions; responsive widths clean. Live site needs a Coolify redeploy to pick up these P2 fixes; authenticated admin resolve remains a manual operator step (token entered only in the user's browser).
+
+## Final adversarial audit (2026-12-12)
+
+Baseline at `bc76dcd`: Ruff clean, pytest 79 passed, standalone MCP 1 passed,
+benchmark non-latency fields identical on rerun in a disposable copy.
+
+**Defect found and fixed (P1):** direct provider *success* payloads were
+confirmed with insufficient evidence — empty `{}`, `None`, and partial
+(missing-amount) payloads returned CONFIRMED; wrong `currency` or wrong
+`idempotency_key` were ignored; a malformed amount (`"abc"`) raised `ValueError`
+out of `execute`. Reproduced first with 6 failing regression cases, then fixed
+minimally in `_semantic_match` (required entity/target/+amount, safe amount
+parse, currency/idempotency-key checks when present, non-dict payload rejected;
+readback freshness still evaluated first so missing-field reasons stay precise).
+After the fix all six cases escalate with exactly one provider call; full suite
+is now **86 passed** (79 baseline + 6 semantic + 1 provider-replay).
+
+**Other probes (no defect):** repeated crash→recover is idempotent
+(UNKNOWN, second recover empty, then readback CONFIRMED, 1 effect); concurrent
+contradictory resolves produce exactly one terminal winner with no extra
+provider calls; duplicate resolve and invalid ledger transitions are rejected.
+
+**Mutation testing (disposable copy only, restored after each):**
+
+| Mutation | Relevant tests | Result |
+|---|---|---|
+| M1 skip unverifiable-escalation in `_verify_unknown` | core irreversible + adversarial unsafe-retry | Detected (core test failed; adversarial second gate in `_prepare_unknown` still blocked) |
+| M2 `_semantic_match` always True | semantic mismatch + insufficient-payload cases | Detected (7 failures) |
+| M3 `_evidence_freshness` always True | acceptance-closure freshness suite | Detected (9 failures) |
+| M4 conflict gate disabled | acceptance-closure AC-14 tests | Detected (3 failures) |
+| M5 `_require_admin` no-op | dashboard admin-token test | Detected |
+| M6 provider replay disabled (`_find_by_key`→None) | unit tests initially survived (engine readback/state still safe); benchmark B duplicates jumped to 20 | Survivor closed by new direct replay test `test_payment_native_replay_returns_same_effect` (now fails under M6, passes clean) |
+
+**Benchmark fairness:** same scenario/intent/fault definitions and fresh
+adapters/ledgers per trial for A/B/C; effects counted consistently as
+`len(records)` on a fresh simulated provider per trial; duplicates =
+`effects-1` (one intended effect); confirmed/unresolved/escalated are reported
+separately (A/B “confirmed” means a provider response was received, even when
+duplicates also occurred — both columns must be read together). B is a fair
+strong baseline within a trial (stable key generated before dispatch, replay
+where native, no retry on ambiguity without native idempotency, breaks on
+crash); its key is in-process per trial, not persisted across a process crash.
+C always runs with provider native idempotency off, isolating the engine.
+No cherry-picking: all 20 trials aggregated, raw JSON retained; rerun
+non-latency fields identical (latency varies and is harness-only).
+
+**MCP demonstration:** `examples/mcp_demo.py` (new, temp DB, simulated
+providers, AI env unset) drives the real stdio server through the official SDK:
+lost-response refund CONFIRMED via readback (1 effect), timeout-before retry
+allowed then CONFIRMED (2 attempts), ambiguous notification ESCALATED →
+retry blocked → human resolve CONFIRMED (attempt history remains UNKNOWN).
+Local MCP stdio is distinct from the deployed FastAPI web dashboard.
 
 ## Not yet verified (PENDING)
 

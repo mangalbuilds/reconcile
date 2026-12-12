@@ -62,7 +62,7 @@ Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.12 is pinned).
 cd product/reconcile   # omit this cd if this directory is the repository root
 uv sync
 
-# tests (79 passing)
+# tests (86 passing)
 uv run pytest -q
 
 # fair A/B/C benchmark (writes bench/results.json + bench/RESULTS.md)
@@ -77,6 +77,8 @@ uv run python -m reconcile.mcp_server
 ```
 
 ## Use it from an MCP client
+
+The MCP server runs locally over stdio (`python -m reconcile.mcp_server`); it is not exposed by the deployed web dashboard, which serves only the demo UI and its HTTP API.
 
 ```json
 {
@@ -171,7 +173,7 @@ product/reconcile/
   reconcile/        engine, ledger, identity, states, simulated services,
                     runtime, MCP server, dashboard, AI contract proposal
   reconcile/static/ dashboard HTML/CSS/JS
-  tests/            core, adversarial (real SIGKILL), acceptance closure, MCP stdio, dashboard, AI (79 tests)
+  tests/            core, adversarial (real SIGKILL), acceptance closure, MCP stdio, dashboard, AI (86 tests)
   bench/            A/B/C harness + actual results
   pyproject.toml    pinned via uv.lock
   Dockerfile        dashboard container
