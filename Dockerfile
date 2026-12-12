@@ -28,6 +28,6 @@ ENV RECONCILE_DB=/data/reconcile.db \
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD-SHELL python -c "import os,sys,urllib.request; port=os.environ.get('PORT','8080'); sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2).status == 200 else 1)"
+    CMD python -c "import os,sys,urllib.request; port=os.environ.get('PORT','8080'); sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2).status == 200 else 1)"
 
 CMD ["sh", "-c", "exec python -m uvicorn reconcile.dashboard:app --host 0.0.0.0 --port ${PORT:-8080}"]
