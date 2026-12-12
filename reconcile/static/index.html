@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reconcile — Verify before retrying</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0a0a;
+      --panel: #111111;
+      --panel-2: #161616;
+      --line: #262626;
+      --line-soft: #1f1f1f;
+      --text: #fafafa;
+      --muted: #a3a3a3;
+      --faint: #737373;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: "Geist Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+    a { color: inherit; text-decoration: none; }
+    button, select, input { font: inherit; }
+    :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    .topbar { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line-soft); background: rgba(10,10,10,.92); backdrop-filter: blur(12px); }
+    .topbar-inner { height: 56px; display: flex; align-items: center; gap: 24px; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; letter-spacing: -0.01em; }
+    .brand-mark { width: 24px; height: 24px; border: 1px solid #404040; border-radius: 6px; display: grid; place-items: center; font-size: 12px; }
+    .nav { display: flex; gap: 20px; color: var(--muted); font-size: 13.5px; }
+    .nav a:hover { color: var(--text); }
+    .top-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+    .status-text { color: var(--faint); font-size: 12.5px; font-family: var(--mono); white-space: nowrap; }
+    .token {
+      width: 168px; height: 32px; border-radius: 7px; border: 1px solid var(--line);
+      background: var(--panel-2); color: var(--text); padding: 0 10px; font-size: 12.5px;
+    }
+    .token::placeholder { color: var(--faint); }
+
+    main { padding-bottom: 56px; }
+    .hero { padding: 56px 0 28px; max-width: 760px; }
+    .hero-label { margin: 0 0 10px; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+    h1 { margin: 0; font-size: clamp(38px, 5vw, 56px); line-height: 1.04; font-weight: 600; letter-spacing: -0.035em; }
+    .lede { margin: 16px 0 0; color: var(--muted); font-size: 17px; line-height: 1.55; max-width: 640px; }
+    .disclosure { margin-top: 16px; color: var(--faint); font-size: 13px; }
+    .disclosure strong { color: var(--muted); font-weight: 600; }
+
+    .playground { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+    .pg-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 16px 20px; border-bottom: 1px solid var(--line-soft);
+    }
+    .pg-head h2, .section-title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .pg-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+    .sim-note { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+    .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 18px 20px 0; align-items: end; }
+    .field label { display: block; color: var(--muted); font-size: 12.5px; margin-bottom: 7px; }
+    select {
+      width: 100%; height: 40px; border-radius: 8px; border: 1px solid var(--line);
+      background: var(--panel-2); color: var(--text); padding: 0 34px 0 12px;
+    }
+    .scenario-desc { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 13px; min-height: 20px; }
+    .run-btn {
+      height: 40px; padding: 0 22px; border-radius: 8px; border: 1px solid var(--text);
+      background: var(--text); color: #0a0a0a; font-weight: 600; cursor: pointer;
+      transition: opacity .15s ease, transform .15s ease;
+    }
+    .run-btn:hover { opacity: .88; }
+    .run-btn:active { transform: translateY(1px); }
+    .run-btn:disabled { opacity: .45; cursor: wait; transform: none; }
+
+    .metrics { display: flex; flex-wrap: wrap; margin: 18px 20px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+    .metric { padding: 12px 16px 12px 0; margin-right: 16px; min-width: 92px; }
+    .metric + .metric { border-left: 1px solid var(--line-soft); padding-left: 16px; }
+    .metric .k { color: var(--faint); font-size: 11.5px; }
+    .metric .v { font-size: 19px; font-weight: 600; font-family: var(--mono); margin-top: 1px; }
+    .metric .sub { color: var(--faint); font-size: 11px; }
+
+    .flow-wrap { padding: 20px; }
+    .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; list-style: none; margin: 0; padding: 0; }
+    .flow-node { position: relative; padding: 22px 14px 0 0; min-width: 0; }
+    .flow-node::before { content: ""; position: absolute; top: 5px; left: 18px; right: -2px; height: 1px; background: var(--line); }
+    .flow-node:last-child::before { display: none; }
+    .flow-dot {
+      position: absolute; top: 0; left: 0; width: 11px; height: 11px; border-radius: 50%;
+      border: 1px solid #525252; background: var(--bg); z-index: 1;
+    }
+    .flow-node.done .flow-dot { background: var(--text); border-color: var(--text); }
+    .flow-node.active .flow-dot { background: var(--text); border-color: var(--text); box-shadow: 0 0 0 4px rgba(250,250,250,.12); }
+    .flow-node.ok .flow-dot { background: var(--green); border-color: var(--green); }
+    .flow-node.warn .flow-dot { background: var(--amber); border-color: var(--amber); }
+    .flow-node.bad .flow-dot { background: var(--red); border-color: var(--red); }
+    .flow-node b { display: block; font-size: 13px; font-weight: 600; padding-right: 8px; }
+    .flow-node span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; padding-right: 8px; }
+
+    .pg-grid { display: grid; grid-template-columns: 1.35fr .65fr; gap: 0; border-top: 1px solid var(--line-soft); }
+    .outcome-block { padding: 20px; }
+    .outcome-label { color: var(--faint); font-size: 12px; margin-bottom: 6px; }
+    .outcome { display: flex; gap: 10px; align-items: flex-start; }
+    .outcome .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); margin-top: 7px; flex: none; }
+    .outcome.ok .dot { background: var(--green); }
+    .outcome.warn .dot { background: var(--amber); }
+    .outcome.bad .dot { background: var(--red); }
+    .outcome strong { display: block; font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
+    .outcome span { display: block; color: var(--muted); font-size: 13.5px; margin-top: 3px; max-width: 560px; }
+    .queue-block { border-left: 1px solid var(--line-soft); padding: 20px; min-height: 132px; }
+    .queue-block h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+    .empty { color: var(--muted); font-size: 13px; }
+
+    details { border-top: 1px solid var(--line-soft); }
+    summary { cursor: pointer; padding: 13px 20px; font-size: 13px; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 14px; }
+    summary::-webkit-details-marker { display: none; }
+    summary span { color: var(--faint); font-weight: 400; }
+    .details-body { border-top: 1px solid var(--line-soft); }
+    .timeline { padding: 14px 20px 16px 24px; max-height: 300px; overflow: auto; }
+    .step { position: relative; padding: 0 0 13px 16px; animation: rise .18s ease both; }
+    .step::before { content: ""; position: absolute; left: 3px; top: 12px; bottom: -1px; width: 1px; background: var(--line); }
+    .step:last-child::before { display: none; }
+    .step .sdot { position: absolute; left: 0; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #525252; }
+    .step.ok .sdot { background: var(--green); }
+    .step.warn .sdot { background: var(--amber); }
+    .step.bad .sdot { background: var(--red); }
+    .step.info .sdot { background: var(--text); }
+    .step b { font-size: 13px; font-weight: 600; }
+    .step p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+    .step time { color: var(--faint); font: 11px var(--mono); margin-left: 7px; }
+    @keyframes rise { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+    th { color: var(--faint); font-weight: 500; font-size: 11.5px; }
+    tr:last-child td { border-bottom: none; }
+    .state { font: 11px var(--mono); padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; color: var(--muted); }
+    .CONFIRMED { color: var(--green); border-color: rgba(74,222,128,.4); }
+    .ESCALATED { color: var(--amber); border-color: rgba(251,191,36,.4); }
+    .OPEN { color: var(--text); }
+    .FAILED { color: var(--red); border-color: rgba(248,113,113,.4); }
+    .muted { color: var(--muted); }
+    .bench-good { color: var(--green); font-weight: 600; }
+    .bench-bad { color: var(--red); font-weight: 600; }
+    pre { margin: 0; padding: 14px 20px; height: 280px; overflow: auto; font: 12px/1.55 var(--mono); color: #d4d4d8; background: #0d0d0d; }
+    code { font-family: var(--mono); overflow-wrap: anywhere; }
+    .queue-actions { white-space: nowrap; }
+    .queue-actions button { height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 12px; cursor: pointer; }
+    .queue-actions button:hover { border-color: #525252; }
+    #cards, #ops, #queue, #result, #timeline, #outcome, #flow { transition: opacity .12s ease; }
+    .busy { opacity: .38; }
+
+    .below { display: grid; grid-template-columns: 1.35fr .65fr; gap: 16px; margin-top: 16px; align-items: start; }
+    .panel { border: 1px solid var(--line-soft); border-radius: 14px; background: var(--panel); overflow: hidden; }
+    .panel-pad { padding: 18px 20px; }
+    .panel-pad h2 { margin-bottom: 6px; }
+    .panel-pad .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+    .bench-wrap { overflow-x: auto; border-top: 1px solid var(--line-soft); }
+    .arch-steps { display: grid; gap: 0; margin-top: 4px; }
+    .arch-step { display: grid; grid-template-columns: 104px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+    .arch-step:first-child { border-top: 0; }
+    .arch-step b { font-size: 13px; font-weight: 600; }
+    .arch-step span { color: var(--muted); font-size: 13px; }
+    .footnote { color: var(--faint); font-size: 12px; padding: 10px 12px; border-top: 1px solid var(--line-soft); }
+    footer { border-top: 1px solid var(--line-soft); margin-top: 28px; padding-top: 16px; color: var(--faint); font-size: 12.5px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+    @media (max-width: 980px) {
+      .below, .pg-grid { grid-template-columns: 1fr; }
+      .queue-block { border-left: 0; border-top: 1px solid var(--line-soft); }
+      .nav a:not(:last-child) { display: none; }
+    }
+    @media (max-width: 720px) {
+      .wrap { padding: 0 16px; }
+      .hero { padding: 40px 0 20px; }
+      h1 { font-size: 36px; }
+      .controls { grid-template-columns: 1fr; }
+      .run-btn { width: 100%; }
+      .metrics { margin-left: 16px; margin-right: 16px; }
+      .metric { min-width: 42%; padding-right: 8px; margin-right: 8px; }
+      .metric:nth-child(odd) { border-left: 0; padding-left: 0; }
+      .flow-wrap { overflow-x: auto; padding: 18px 16px; }
+      .flow { min-width: 560px; }
+      .pg-head, .outcome-block, .queue-block, .panel-pad { padding-left: 16px; padding-right: 16px; }
+      .controls, .flow-wrap { padding-left: 16px; padding-right: 16px; }
+      .token { width: 132px; }
+      .status-text { display: none; }
+      summary { padding-left: 16px; padding-right: 16px; }
+      pre { height: 240px; padding-left: 16px; padding-right: 16px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top" aria-label="Reconcile home"><span class="brand-mark" aria-hidden="true">✓</span>Reconcile</a>
+      <nav class="nav" aria-label="Sections">
+        <a href="#playground">Playground</a>
+        <a href="#benchmark">Benchmark</a>
+        <a href="#architecture">Architecture</a>
+      </nav>
+      <div class="top-actions">
+        <span class="status-text" id="clock">local demo</span>
+        <label class="sr-only" for="adminToken">Admin token, optional</label>
+        <input class="token" id="adminToken" type="password" autocomplete="off" placeholder="Admin token" />
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap" id="top">
+    <section class="hero">
+      <p class="hero-label">MCP Action Safety Kit</p>
+      <h1>Verify before retrying.</h1>
+      <p class="lede">Reconcile records intent before dispatch, verifies readback when available, and escalates what cannot be verified before another attempt is allowed.</p>
+      <p class="disclosure"><strong>Simulated providers only.</strong> Demo build — not production-ready. No real money or notifications.</p>
+    </section>
+
+    <section class="playground" id="playground" aria-labelledby="playground-title">
+      <div class="pg-head">
+        <div>
+          <h2 id="playground-title">Playground</h2>
+          <p>Run a failure mode. Providers are simulated.</p>
+        </div>
+        <span class="sim-note">Demo session · resets each run</span>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="scenarioSelect">Scenario</label>
+          <select id="scenarioSelect" aria-describedby="scenarioDesc"></select>
+        </div>
+        <button class="run-btn" id="runBtn" type="button">Run scenario</button>
+        <p class="scenario-desc" id="scenarioDesc"></p>
+      </div>
+
+      <div class="metrics" id="cards" aria-label="Current simulated counters"></div>
+
+      <div class="flow-wrap">
+        <ol class="flow" id="flow" aria-label="Execution flow"></ol>
+      </div>
+
+      <div class="pg-grid">
+        <div class="outcome-block">
+          <div class="outcome-label" id="result-title">Outcome</div>
+          <div class="outcome" id="outcome" aria-live="polite">
+            <span class="dot"></span>
+            <div><strong>Waiting for a scenario</strong><span>The flow above is built from backend operation, attempt, and verification events.</span></div>
+          </div>
+        </div>
+        <aside class="queue-block" aria-label="Human review queue">
+          <h3>Human review queue</h3>
+          <div id="queue"><div class="empty">Nothing is waiting for a human.</div></div>
+        </aside>
+      </div>
+
+      <details>
+        <summary>Evidence timeline <span>backend events</span></summary>
+        <div class="details-body"><div class="timeline" id="timeline" aria-live="polite"></div></div>
+      </details>
+
+      <details>
+        <summary>Operations ledger <span>technical detail</span></summary>
+        <div class="details-body">
+          <table>
+            <thead><tr><th>Operation</th><th>Tool</th><th>Entity</th><th>Target</th><th>Amount</th><th>State</th><th>Conflict</th></tr></thead>
+            <tbody id="ops"><tr><td colspan="7" class="empty">no operations yet</td></tr></tbody>
+          </table>
+        </div>
+      </details>
+
+      <details>
+        <summary>Raw result <span>diagnostics</span></summary>
+        <div class="details-body"><pre id="result">// no scenario yet</pre></div>
+      </details>
+    </section>
+
+    <div class="below">
+      <section class="panel" id="benchmark" aria-labelledby="benchmark-title">
+        <div class="panel-pad" style="padding-bottom:0">
+          <h2 class="section-title" id="benchmark-title">Benchmark evidence</h2>
+          <p class="sub">Generated results served from <code>bench/results.json</code>. A = naive retry, B = native idempotency only, C = Reconcile.</p>
+        </div>
+        <div class="bench-wrap" id="benchmarkBody"><div class="empty">Loading generated benchmark results…</div></div>
+        <div class="footnote">Duplicates are shown as trials with duplicates / trials. Latency is harness-only and recorded in TEST_RESULTS.md.</div>
+      </section>
+
+      <section class="panel panel-pad" id="architecture" aria-labelledby="architecture-title">
+        <h2 class="section-title" id="architecture-title">Architecture</h2>
+        <p class="sub">AI Agent / MCP Client → Reconcile → External Tool.</p>
+        <div class="arch-steps">
+          <div class="arch-step"><b>Record</b><span>Intent is persisted to the ledger before dispatch.</span></div>
+          <div class="arch-step"><b>Dispatch</b><span>One claim per operation; the send marker is written before the provider call.</span></div>
+          <div class="arch-step"><b>Verify</b><span>Readback is checked for freshness, version, and semantic match.</span></div>
+          <div class="arch-step"><b>Decide</b><span>Confirm, prove a safe retry, or escalate to a human. AI contracts remain advisory and approval-gated.</span></div>
+        </div>
+        <p class="sub" style="margin:12px 0 0">External tools in this demo: simulated refund API (readback) and simulated notification API (no readback).</p>
+      </section>
+    </div>
+
+    <footer>
+      <span>Reconcile — MCP Action Safety Kit</span>
+      <span>Simulated providers only · Demo build — not production-ready</span>
+    </footer>
+  </main>
+
+  <script>
+    const scenarioInfo = {
+      payment_success: { label: "Payment succeeds", desc: "Clean dispatch to the simulated refund provider." },
+      payment_lost_response: { label: "Lost response → readback", desc: "The refund lands but the reply vanishes; verify before any retry." },
+      payment_timeout_before: { label: "Timeout before dispatch", desc: "Backend evidence shows no effect yet, so the retry gate can allow one more attempt." },
+      payment_crash_recovery: { label: "Crash → recover → verify", desc: "The process dies after commit; recovery classifies it, then readback decides." },
+      notification_lost_response: { label: "Ambiguous notification", desc: "Irreversible send, no readback — stop and escalate to a human." },
+      duplicate_request: { label: "Duplicate request", desc: "The same operation is submitted twice; check the effect counter for this run." },
+      conflicting_payload: { label: "Conflicting payload", desc: "Same key, different amount — rejected before dispatch." },
+    };
+    const benchLabels = {
+      payment_lost_response: "Payment — lost response, then readback",
+      payment_timeout_before: "Payment — timeout before dispatch",
+      payment_no_native_lost_response: "Payment — lost response without native replay",
+      notification_lost_response: "Notification — lost response, no readback",
+      payment_duplicate_request: "Payment — duplicate request",
+    };
+    function benchName(name) {
+      return benchLabels[name] || String(name).replaceAll("_", " ");
+    }
+
+    const $ = (id) => document.getElementById(id);
+    const tokenInput = $("adminToken");
+    tokenInput.value = sessionStorage.getItem("reconcile_admin_token") || "";
+    tokenInput.addEventListener("input", () => sessionStorage.setItem("reconcile_admin_token", tokenInput.value));
+    $("scenarioSelect").addEventListener("change", updateScenarioDescription);
+    $("runBtn").addEventListener("click", () => runScenario($("scenarioSelect").value));
+
+    function adminHeaders() {
+      const token = tokenInput.value.trim();
+      return token ? { "X-Admin-Token": token } : {};
+    }
+
+    async function getJSON(url, options = {}) {
+      const res = await fetch(url, options);
+      const data = await res.json().catch(() => ({ error: "invalid_json" }));
+      if (!res.ok) throw Object.assign(new Error(data.detail || data.error || res.statusText), { data, status: res.status });
+      return data;
+    }
+
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    }
+    function statePill(state) { return `<span class="state ${esc(state)}">${esc(state)}</span>`; }
+    function fmtTime(value) {
+      if (!value) return "";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour12: false });
+    }
+
+    let demoAbort = null;
+    let runSeq = 0;
+    let refreshSeq = 0;
+    let refreshRetries = 0;
+    let lastRunData = null;
+
+    function setNotice(text) { $("clock").textContent = text; }
+    function setBusy(busy) {
+      ["cards", "ops", "queue", "timeline", "outcome", "flow"].forEach((id) => $(id)?.classList.toggle("busy", busy));
+      $("runBtn").disabled = busy;
+    }
+    function updateScenarioDescription() {
+      const info = scenarioInfo[$("scenarioSelect").value];
+      $("scenarioDesc").textContent = info ? info.desc : "";
+    }
+
+    function renderCards(status) {
+      const counts = status.operations || {};
+      const effects = (status.refund_effects || 0) + (status.notification_effects || 0);
+      $("cards").innerHTML = [
+        ["Confirmed", counts.CONFIRMED || 0],
+        ["Uncertain", counts.OPEN || 0],
+        ["Escalated", counts.ESCALATED || 0],
+        ["Refund effects", status.refund_effects || 0],
+        ["Sent notifications", status.notification_effects || 0],
+        ["In queue", status.open_human_queue || 0],
+      ].map(([k, v]) => `<div class="metric"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
+      $("cards").dataset.effects = effects;
+    }
+
+    function renderOps(ops) {
+      const body = $("ops");
+      if (!ops.operations || !ops.operations.length) {
+        body.innerHTML = '<tr><td colspan="7" class="empty">no operations yet</td></tr>';
+        return;
+      }
+      body.innerHTML = ops.operations.map((o) => `
+        <tr><td><code>${esc(o.operation_id)}</code></td><td>${esc(o.tool)}</td><td>${esc(o.entity)}</td><td>${esc(o.target)}</td><td>${esc(o.amount ?? "—")}</td><td>${statePill(o.state)}</td><td>${o.conflict_candidate ? "yes" : "—"}</td></tr>`).join("");
+    }
+
+    function renderQueue(queue) {
+      const q = $("queue");
+      if (!queue.queue || !queue.queue.length) {
+        q.innerHTML = '<div class="empty">Nothing is waiting for a human.</div>';
+        return;
+      }
+      q.innerHTML = `<table><thead><tr><th>Operation</th><th>Reason</th><th>Action</th></tr></thead><tbody>` +
+        queue.queue.map((r) => `<tr><td><code>${esc(r.operation_id)}</code><div class="muted">${esc(r.tool)} · ${esc(r.entity)} → ${esc(r.target)}</div></td><td>${esc(r.reason)}</td><td class="queue-actions"><button onclick="resolveOp('${esc(r.operation_id)}', true)">Confirm</button> <button onclick="resolveOp('${esc(r.operation_id)}', false)">Fail</button></td></tr>`).join("") + `</tbody></table>`;
+    }
+
+    function step(title, detail, tone = "info", timeValue = "") {
+      const time = fmtTime(timeValue);
+      return `<div class="step ${tone}"><span class="sdot"></span><b>${esc(title)}</b>${time ? `<time>${esc(time)}</time>` : ""}<p>${esc(detail)}</p></div>`;
+    }
+
+    function outcomeFor(data) {
+      const op = data?.result?.operation;
+      const extra = data?.extra || {};
+      if (extra.conflict_error) return { tone: "bad", title: "Conflict rejected", text: "The same key with a different payload was rejected before dispatch." };
+      if (!op) return { tone: "warn", title: "No operation returned", text: "The backend response did not include an operation snapshot." };
+      if (op.state === "CONFIRMED") return { tone: "ok", title: "Confirmed", text: "Evidence matches the intent for this operation. See the effect counters for this run." };
+      if (op.state === "ESCALATED") return { tone: "warn", title: "Human escalation required", text: "The outcome is uncertain or unverifiable, so Reconcile will not blindly retry." };
+      if (op.state === "OPEN") {
+        if (extra.retry_decision?.allowed) return { tone: "info", title: "Uncertain — safe retry proven", text: "Backend evidence proves no effect yet, so one more attempt is allowed." };
+        return { tone: "warn", title: "Uncertain — verify before retrying", text: "The operation is still open. Check readback or the human queue before dispatching again." };
+      }
+      if (op.state === "FAILED") return { tone: "bad", title: "Failed", text: "The operation reached a terminal failed state." };
+      return { tone: "info", title: op.state, text: "See the evidence timeline below for the backend events." };
+    }
+
+    function flowNodes(data) {
+      const op = data?.result?.operation;
+      const extra = data?.extra || {};
+      const attempts = data?.result?.attempts || [];
+      const verifications = data?.result?.verifications || [];
+      const lastAttempt = attempts[attempts.length - 1];
+      const lastVerification = verifications[verifications.length - 1];
+      const conflict = Boolean(extra.conflict_error);
+
+      let provider = { detail: "Waiting", state: "idle" };
+      if (conflict) provider = { detail: "Rejected before dispatch", state: "bad" };
+      else if (lastAttempt?.state === "SUCCEEDED") provider = { detail: /semantic_mismatch/.test(lastAttempt.failure_reason || "") ? "Response mismatch" : "Response received", state: /semantic_mismatch/.test(lastAttempt.failure_reason || "") ? "bad" : "done" };
+      else if (lastAttempt?.state === "FAILED") provider = { detail: lastAttempt.failure_reason || "No effect", state: "warn" };
+      else if (lastAttempt?.state === "UNKNOWN") provider = { detail: "Response lost", state: "warn" };
+      else if (lastAttempt?.state === "ABORTED") provider = { detail: "Not sent (recovered)", state: "done" };
+      else if (lastAttempt) provider = { detail: lastAttempt.state, state: "active" };
+
+      let readback = { detail: "Waiting", state: "idle" };
+      if (conflict) readback = { detail: "Not reached", state: "idle" };
+      else if (lastVerification) readback = lastVerification.found ? { detail: "Effect found", state: "ok" } : { detail: "No effect found", state: "done" };
+      else if (op?.tool === "send_external_notification") readback = { detail: "Unavailable", state: "warn" };
+
+      let decision = { detail: "Waiting", state: "idle" };
+      if (conflict) decision = { detail: "Rejected", state: "bad" };
+      else if (op?.state === "CONFIRMED") decision = { detail: "Confirmed", state: "ok" };
+      else if (op?.state === "ESCALATED") decision = { detail: "Escalated", state: "warn" };
+      else if (op?.state === "OPEN") decision = extra.retry_decision?.allowed ? { detail: "Safe retry allowed", state: "active" } : { detail: "Verify first", state: "warn" };
+      else if (op?.state === "FAILED") decision = { detail: "Failed", state: "bad" };
+
+      return [
+        { title: "Intent recorded", detail: op ? `${op.tool}` : "Waiting", state: op ? "done" : "idle" },
+        { title: "Dispatched", detail: attempts.length ? `${attempts.length} attempt${attempts.length === 1 ? "" : "s"}` : "Waiting", state: attempts.length ? "done" : "idle" },
+        { title: "Provider outcome", detail: provider.detail, state: provider.state },
+        { title: "Readback", detail: readback.detail, state: readback.state },
+        { title: "Decision", detail: decision.detail, state: decision.state },
+      ];
+    }
+
+    function renderFlow(data) {
+      $("flow").innerHTML = flowNodes(data).map((node) =>
+        `<li class="flow-node ${node.state}"><span class="flow-dot"></span><b>${esc(node.title)}</b><span>${esc(node.detail)}</span></li>`
+      ).join("");
+    }
+
+    function renderRunningFlow() {
+      $("flow").innerHTML = ["Intent recorded", "Dispatched", "Provider outcome", "Readback", "Decision"].map((title) =>
+        `<li class="flow-node"><span class="flow-dot"></span><b>${esc(title)}</b><span>Waiting</span></li>`
+      ).join("");
+    }
+
+    function renderTimeline(data) {
+      const outcome = outcomeFor(data);
+      const box = $("outcome");
+      box.className = `outcome ${outcome.tone}`;
+      box.innerHTML = `<span class="dot"></span><div><strong>${esc(outcome.title)}</strong><span>${esc(outcome.text)}</span></div>`;
+
+      const op = data?.result?.operation;
+      const extra = data?.extra || {};
+      const steps = [];
+      if (op) steps.push(step("Intent persisted", `${op.tool} · ${op.entity} → ${op.target}${op.amount != null ? ` · ${op.amount}` : ""}. Recorded before dispatch.`, "info", op.created_at));
+      (data?.result?.attempts || []).forEach((attempt, index) => {
+        steps.push(step(`Attempt ${index + 1} dispatched`, "Claim acquired; send marker persisted before the provider call.", "info", attempt.created_at));
+        const reason = attempt.failure_reason ? ` (${attempt.failure_reason})` : "";
+        if (attempt.state === "SUCCEEDED") steps.push(step("Provider responded", /semantic_mismatch/.test(attempt.failure_reason || "") ? `Response did not match the intent${reason}.` : "Response received; semantic check applied.", /semantic_mismatch/.test(attempt.failure_reason || "") ? "bad" : "ok", attempt.updated_at));
+        else if (attempt.state === "FAILED") steps.push(step("No-effect failure", `Backend recorded a definitive no-effect failure${reason}.`, "warn", attempt.updated_at));
+        else if (attempt.state === "UNKNOWN") steps.push(step("Response lost — outcome uncertain", `The attempt may have reached the provider${reason}. Do not retry blindly.`, "warn", attempt.updated_at));
+        else if (attempt.state === "ABORTED") steps.push(step("Recovered as not sent", `Recovery found no send marker${reason}.`, "ok", attempt.updated_at));
+        else steps.push(step(`Attempt ${attempt.state}`, `Backend attempt state: ${attempt.state}${reason}.`, "info", attempt.updated_at));
+      });
+      (data?.result?.verifications || []).forEach((verification) => {
+        steps.push(step("Readback verification", verification.found ? "Authoritative readback found the simulated effect and it matched the intent." : "Authoritative readback found no simulated effect.", verification.found ? "ok" : "info", verification.created_at));
+      });
+      (extra.recovered || []).forEach((recovered) => steps.push(step("Crash recovery classified attempt", `Recovered state: ${recovered.state}.`, recovered.state === "UNKNOWN" ? "warn" : "ok", "")));
+      if (extra.retry_decision) steps.push(step("Retry gate decision", extra.retry_decision.allowed ? `Retry allowed: ${extra.retry_decision.reason}.` : `Retry blocked: ${extra.retry_decision.reason}.`, extra.retry_decision.allowed ? "ok" : "warn", ""));
+      if (extra.conflict_error) steps.push(step("Conflicting payload rejected", String(extra.conflict_error), "bad", ""));
+      if (op) {
+        const finalTone = op.state === "CONFIRMED" ? "ok" : op.state === "ESCALATED" ? "warn" : op.state === "FAILED" ? "bad" : "warn";
+        steps.push(step(`Decision: ${op.state}`, outcome.text, finalTone, op.updated_at));
+      }
+      $("timeline").innerHTML = steps.length ? steps.join("") : '<div class="empty">No backend events returned yet.</div>';
+      renderFlow(data);
+    }
+
+    function renderRun(data) {
+      lastRunData = data;
+      $("result").textContent = JSON.stringify(data, null, 2);
+      if (data.status) renderCards(data.status);
+      if (data.queue) renderQueue({ queue: data.queue });
+      if (data.result && data.result.operation) renderOps({ operations: [data.result.operation] });
+      renderTimeline(data);
+    }
+
+    function syncTimelineWithOps(ops) {
+      if (!lastRunData?.result?.operation || !Array.isArray(ops.operations)) return;
+      const updated = ops.operations.find((o) => o.operation_id === lastRunData.result.operation.operation_id);
+      if (!updated) return;
+      const merged = { ...lastRunData, result: { ...lastRunData.result, operation: updated } };
+      lastRunData = merged;
+      renderTimeline(merged);
+    }
+
+    async function refresh() {
+      const seq = ++refreshSeq;
+      const results = await Promise.allSettled([
+        getJSON("/api/status"),
+        getJSON("/api/operations"),
+        getJSON("/api/queue"),
+      ]);
+      if (seq !== refreshSeq) return;
+      const [status, ops, queue] = results;
+      if (status.status === "fulfilled") renderCards(status.value);
+      if (ops.status === "fulfilled") { renderOps(ops.value); syncTimelineWithOps(ops.value); }
+      if (queue.status === "fulfilled") renderQueue(queue.value);
+      const failure = results.find((r) => r.status === "rejected");
+      if (failure) {
+        refreshRetries += 1;
+        setNotice(`refresh failed (${refreshRetries})`);
+        if (refreshRetries <= 3 && seq === refreshSeq) setTimeout(() => { if (seq === refreshSeq) refresh(); }, 700);
+      } else {
+        refreshRetries = 0;
+        setNotice("local demo");
+      }
+    }
+
+    async function runScenario(name) {
+      const seq = ++runSeq;
+      refreshSeq += 1;
+      if (demoAbort) demoAbort.abort();
+      const controller = new AbortController();
+      demoAbort = controller;
+      $("scenarioSelect").value = name;
+      updateScenarioDescription();
+      $("result-title").textContent = scenarioInfo[name]?.label || name;
+      $("result").textContent = "running…";
+      $("timeline").innerHTML = step("Running scenario", "Waiting for backend events…", "info", "");
+      $("outcome").className = "outcome";
+      $("outcome").innerHTML = `<span class="dot"></span><div><strong>Running…</strong><span>Recording the intent and checking the simulated provider.</span></div>`;
+      renderRunningFlow();
+      setBusy(true);
+      try {
+        const data = await getJSON(`/api/demo/${name}`, { method: "POST", headers: adminHeaders(), signal: controller.signal });
+        if (seq !== runSeq) return;
+        renderRun(data);
+      } catch (err) {
+        if (err.name === "AbortError" || seq !== runSeq) return;
+        $("result").textContent = JSON.stringify(err.data || { error: String(err) }, null, 2);
+        $("timeline").innerHTML = step("Scenario failed", String(err.data?.detail || err.data?.error || err.message || err), "bad", "");
+        $("outcome").className = "outcome bad";
+        $("outcome").innerHTML = `<span class="dot"></span><div><strong>Scenario failed</strong><span>${esc(err.data?.detail || err.data?.error || err.message || err)}</span></div>`;
+        renderRunningFlow();
+      }
+      if (seq === runSeq) { await refresh(); setBusy(false); }
+    }
+
+    async function resolveOp(operationId, confirmed) {
+      try {
+        await getJSON("/api/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...adminHeaders() },
+          body: JSON.stringify({ operation_id: operationId, confirmed, note: confirmed ? "confirmed via dashboard" : "failed via dashboard" }),
+        });
+      } catch (err) {
+        $("result").textContent = JSON.stringify(err.data || { error: String(err) }, null, 2);
+      }
+      await refresh();
+    }
+
+    function pct(value) { return `${Math.round(Number(value || 0) * 100)}%`; }
+
+    function renderBenchmark(payload) {
+      const scenarios = payload?.scenarios || {};
+      const rows = Object.entries(scenarios).map(([name, approaches]) => {
+        const a = approaches.A || {}; const b = approaches.B || {}; const c = approaches.C || {};
+        const dup = (x) => `${x.trials_with_duplicate ?? "—"}/${x.trials ?? "—"}`;
+        const dupClass = (x) => Number(x.total_duplicates || 0) > 0 ? "bench-bad" : "bench-good";
+        return `<tr><td>${esc(benchName(name))}</td><td class="${dupClass(a)}">${esc(dup(a))}</td><td class="${dupClass(b)}">${esc(dup(b))}</td><td class="${dupClass(c)}">${esc(dup(c))}</td><td>${esc(pct(c.confirmed_rate))}</td><td>${esc(pct(c.unresolved_rate))}</td><td>${esc(pct(c.escalated_rate))}</td></tr>`;
+      }).join("");
+      $("benchmarkBody").innerHTML = rows
+        ? `<table class="bench-table"><thead><tr><th>Scenario</th><th>A duplicates</th><th>B duplicates</th><th>C duplicates</th><th>C confirmed</th><th>C unresolved</th><th>C escalated</th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<div class="empty">No benchmark scenarios in the generated results file.</div>';
+      $("benchmarkBody").dataset.trials = payload?.trials ?? "—";
+    }
+
+    async function loadBenchmark() {
+      try { renderBenchmark(await getJSON("/api/benchmark")); }
+      catch (err) { $("benchmarkBody").innerHTML = `<div class="empty">Benchmark evidence unavailable (${esc(err.data?.error || err.message || "request failed")}). Regenerate it with <code>python bench/benchmark.py</code>.</div>`; }
+    }
+
+    function renderFlowIdle() {
+      $("flow").innerHTML = ["Intent recorded", "Dispatched", "Provider outcome", "Readback", "Decision"].map((title) =>
+        `<li class="flow-node"><span class="flow-dot"></span><b>${esc(title)}</b><span>Waiting</span></li>`).join("");
+    }
+
+    function renderInitial() {
+      renderCards({ operations: {}, refund_effects: 0, notification_effects: 0, open_human_queue: 0 });
+      renderOps({ operations: [] });
+      renderQueue({ queue: [] });
+      $("timeline").innerHTML = step("Waiting", "Run a scenario above; the timeline will be built from backend ledger events.", "info", "");
+      renderFlowIdle();
+    }
+
+    function renderScenarioOptions(scenarios) {
+      const select = $("scenarioSelect");
+      const current = select.value;
+      select.innerHTML = scenarios.map((s) => {
+        const info = scenarioInfo[s] || { label: s };
+        return `<option value="${esc(s)}">${esc(info.label)}</option>`;
+      }).join("");
+      if (current && scenarios.includes(current)) select.value = current;
+      updateScenarioDescription();
+    }
+
+    async function boot() {
+      renderScenarioOptions(Object.keys(scenarioInfo));
+      renderInitial();
+      loadBenchmark();
+      try {
+        const { scenarios } = await getJSON("/api/scenarios");
+        if (Array.isArray(scenarios) && scenarios.length) renderScenarioOptions(scenarios);
+      } catch (err) {
+        setNotice("offline — retrying");
+      }
+      await refresh();
+    }
+
+    boot();
+  </script>
+</body>
+</html>
