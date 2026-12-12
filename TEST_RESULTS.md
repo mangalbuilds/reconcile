@@ -480,6 +480,20 @@ local browser verification confirmed 5 rendered rows, the aggregate strip,
 and clear scenario names with no console errors. Live adoption requires the
 next Coolify redeploy of this commit.
 
+### Benchmark presentation refinement (implemented locally, redeploy pending)
+
+Presentation-only change in `reconcile/static/index.html` (`renderBenchmark`):
+computed headline metrics (**0/100** duplicate trials with Reconcile, **80%**
+ledger-confirmed, **50%** fewer unresolved vs B — all derived in JS from the
+generated JSON totals), a clean aggregate A/B/C comparison table
+(duplicate trials / confirmed / unresolved rows), minimal B-vs-C unresolved
+bars (40% vs 20%), and the previous scenario-level table preserved inside an
+expandable “Detailed scenario results” section. Footnote retains the
+provider-response (A/B) vs ledger-CONFIRMED (C) distinction and the
+escalated ⊆ unresolved disclosure. No methodology, metrics, engine, or API
+changes. Live adoption requires committing/pushing this change and a Coolify
+redeploy; until then the deployed table still shows the previous layout.
+
 ## Not yet verified (PENDING)
 
 - Docker image build/run locally (Docker CLI is not installed in this environment).

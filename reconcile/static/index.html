@@ -147,8 +147,24 @@
     .bench-good { color: var(--green); font-weight: 600; }
     .bench-bad { color: var(--red); font-weight: 600; }
     .bench-outcome { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 2px; }
-    .bench-agg { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; }
-    .bench-agg strong { color: var(--text); font-weight: 600; }
+    .bench-headlines { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px 16px 4px; }
+    .bench-metric .v { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; font-family: var(--mono); }
+    .bench-metric .k { color: var(--text); font-size: 12.5px; margin-top: 3px; }
+    .bench-metric .sub { color: var(--faint); font-size: 12px; }
+    .bench-metric.good .v { color: var(--green); }
+    .bench-subhead { padding: 16px 16px 2px; font-size: 13px; font-weight: 600; }
+    .bench-bars { padding: 8px 16px 14px; display: grid; gap: 10px; }
+    .bench-bar-row { display: grid; grid-template-columns: 150px 1fr 44px; gap: 12px; align-items: center; font-size: 12.5px; color: var(--muted); }
+    .bench-bar-row .bar-val { text-align: right; font-family: var(--mono); color: var(--text); }
+    .bench-track { height: 3px; background: var(--line); border-radius: 999px; overflow: hidden; }
+    .bench-fill { height: 100%; background: #737373; border-radius: 999px; }
+    .bench-fill.c { background: var(--green); }
+    .bench-details { border-top: 1px solid var(--line-soft); }
+    .bench-details summary { padding: 12px 16px; }
+    @media (max-width: 640px) {
+      .bench-headlines { grid-template-columns: 1fr; }
+      .bench-bar-row { grid-template-columns: 118px 1fr 40px; }
+    }
     pre { margin: 0; padding: 14px 20px; height: 280px; overflow: auto; font: 12px/1.55 var(--mono); color: #d4d4d8; background: #0d0d0d; }
     code { font-family: var(--mono); overflow-wrap: anywhere; }
     .queue-actions { white-space: nowrap; }
@@ -628,17 +644,42 @@
         }
       }
       const rate = (n, d) => d ? pct(n / d) : "—";
-      const agg = totals.A.trials
-        ? `<div class="bench-agg"><span><strong>Aggregate (${totals.A.trials} trials each):</strong></span>` +
-          ["A", "B", "C"].map((k) => {
-            const t = totals[k];
-            const esc = k === "C" ? ` · ${rate(t.esc, t.trials)} escalated` : "";
-            return `<span>${k}: ${t.dup}/${t.trials} duplicate trials · ${rate(t.conf, t.trials)} confirmed · ${rate(t.unres, t.trials)} unresolved${esc}</span>`;
-          }).join("") + `</div>`
+      const cT = totals.C;
+      const bUnresRate = totals.B.trials ? totals.B.unres / totals.B.trials : 0;
+      const cUnresRate = cT.trials ? cT.unres / cT.trials : 0;
+      const reduction = bUnresRate > 0 ? Math.round((1 - cUnresRate / bUnresRate) * 100) : null;
+      const headlines = cT.trials
+        ? `<div class="bench-headlines">
+            <div class="bench-metric good"><div class="v">${cT.dup}/${cT.trials}</div><div class="k">Duplicate trials</div><div class="sub">With Reconcile</div></div>
+            <div class="bench-metric"><div class="v">${rate(cT.conf, cT.trials)}</div><div class="k">Confirmed</div><div class="sub">Ledger verified</div></div>
+            <div class="bench-metric"><div class="v">${reduction === null ? "—" : `${reduction}%`}</div><div class="k">Fewer unresolved</div><div class="sub">Relative to B</div></div>
+          </div>`
+        : "";
+      const aggTable = totals.A.trials
+        ? `<div class="bench-subhead">Strategy comparison</div>
+           <div class="bench-wrap"><table class="bench-table">
+             <thead><tr><th>Metric</th><th>Naive retry (A)</th><th>Native idempotency (B)</th><th>Reconcile (C)</th></tr></thead>
+             <tbody>
+               <tr><td>Duplicate trials</td><td class="${totals.A.dup ? "bench-bad" : "bench-good"}">${totals.A.dup}/${totals.A.trials}</td><td class="${totals.B.dup ? "bench-bad" : "bench-good"}">${totals.B.dup}/${totals.B.trials}</td><td class="${totals.C.dup ? "bench-bad" : "bench-good"}">${totals.C.dup}/${totals.C.trials}</td></tr>
+               <tr><td>Confirmed</td><td>${rate(totals.A.conf, totals.A.trials)}</td><td>${rate(totals.B.conf, totals.B.trials)}</td><td>${rate(totals.C.conf, totals.C.trials)}</td></tr>
+               <tr><td>Unresolved</td><td>${rate(totals.A.unres, totals.A.trials)}</td><td>${rate(totals.B.unres, totals.B.trials)}</td><td>${rate(totals.C.unres, totals.C.trials)}</td></tr>
+             </tbody>
+           </table></div>`
+        : "";
+      const bars = totals.B.trials || cT.trials
+        ? `<div class="bench-subhead">Unresolved outcomes</div>
+           <div class="bench-bars">
+             <div class="bench-bar-row"><span>Native idempotency (B)</span><span class="bench-track"><span class="bench-fill" style="display:block;width:${Math.round(bUnresRate * 100)}%"></span></span><span class="bar-val">${rate(totals.B.unres, totals.B.trials)}</span></div>
+             <div class="bench-bar-row"><span>Reconcile (C)</span><span class="bench-track"><span class="bench-fill c" style="display:block;width:${Math.round(cUnresRate * 100)}%"></span></span><span class="bar-val">${rate(cT.unres, cT.trials)}</span></div>
+           </div>
+           <p class="footnote" style="border-top:0;padding-top:0">All unresolved Reconcile operations in this benchmark were escalated for human review.</p>`
+        : "";
+      const detailed = rows
+        ? `<details class="bench-details"><summary>Detailed scenario results <span>${Object.keys(scenarios).length} scenarios · ${payload?.trials ?? "—"} trials each</span></summary><div class="bench-wrap"><table class="bench-table"><thead><tr><th>Scenario</th><th>A duplicates</th><th>B duplicates</th><th>C duplicates</th><th>C escalated</th></tr></thead><tbody>${rows}</tbody></table></div></details>`
         : "";
 
-      $("benchmarkBody").innerHTML = rows
-        ? `${agg}<table class="bench-table"><thead><tr><th>Scenario</th><th>A duplicates</th><th>B duplicates</th><th>C duplicates</th><th>C escalated</th></tr></thead><tbody>${rows}</tbody></table>`
+      $("benchmarkBody").innerHTML = rows || headlines
+        ? `${headlines}${aggTable}${bars}${detailed}`
         : '<div class="empty">No benchmark scenarios in the generated results file.</div>';
       $("benchmarkBody").dataset.trials = payload?.trials ?? "—";
     }
