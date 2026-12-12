@@ -99,21 +99,21 @@ Observed summary (full table in `bench/RESULTS.md`, raw in `bench/results.json`)
 
 | Scenario | Approach | Effects | Duplicates | Dup trials | Confirmed | Unresolved | Escalated | Avg retries | Avg ms |
 |---|---|---|---|---|---|---|---|---|---|
-| payment_lost_response | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.015 |
-| payment_lost_response | B | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.003 |
-| payment_lost_response | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 0 | 0.151 |
-| payment_timeout_before | A | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.006 |
+| payment_lost_response | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.012 |
+| payment_lost_response | B | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.002 |
+| payment_lost_response | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 0 | 0.12 |
+| payment_timeout_before | A | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.005 |
 | payment_timeout_before | B | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.002 |
-| payment_timeout_before | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.168 |
-| payment_no_native_lost_response | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.007 |
+| payment_timeout_before | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.149 |
+| payment_no_native_lost_response | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.006 |
 | payment_no_native_lost_response | B | 20 | 0 | 0/20 | 0% | 100% | 0% | 0 | 0.002 |
-| payment_no_native_lost_response | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 0 | 0.127 |
+| payment_no_native_lost_response | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 0 | 0.111 |
 | notification_lost_response | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.004 |
 | notification_lost_response | B | 20 | 0 | 0/20 | 0% | 100% | 0% | 0 | 0.0 |
 | notification_lost_response | C | 20 | 0 | 0/20 | 0% | 100% | 100% | 0 | 0.092 |
 | payment_duplicate_request | A | 40 | 20 | 20/20 | 100% | 0% | 0% | 1 | 0.006 |
 | payment_duplicate_request | B | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.002 |
-| payment_duplicate_request | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.104 |
+| payment_duplicate_request | C | 20 | 0 | 0/20 | 100% | 0% | 0% | 1 | 0.095 |
 
 Notes: A = naive retry, B = native idempotency-only (fairly implemented, with a
 persisted key and provider replay where available), C = Reconcile. The
@@ -315,6 +315,51 @@ Summary (M7C closure rerun): **15 PASS, 0 PARTIAL, 0 FAIL against AC-1..AC-15 as
   Publication stopped before commit/push because GitHub CLI is not installed
   and no proper git commit email is configured — exact manual steps are in
   HANDOFF.md. No fabricated identity was used.
+
+## Final production deployment verification (Coolify/Traefik, 2026-12-12)
+
+Live target: `https://reconcile.vancegrowth.pro` (GitHub `main` @ `04d9f8e`).
+Bounded, non-destructive checks only; no secrets were requested or printed.
+
+| Area | Verdict | Observed evidence |
+|---|---|---|
+| HTTP → HTTPS redirect | PASS | `http://reconcile.vancegrowth.pro/` → `302` to the HTTPS URL |
+| Certificate | PASS | Let’s Encrypt `YR1`, CN/SAN `reconcile.vancegrowth.pro`, valid 2026-12-12 → 2027-03-12 |
+| Security headers | PASS | CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, referrer/permissions policies, `Cache-Control: no-store` on `/` and `/healthz` |
+| `/healthz` + public APIs | PASS | `/healthz` 200 `{"status":"ok"}`; `/api/scenarios` lists all 7; GET demo = `405`; `/docs`, `/openapi.json`, `/redoc` = `404` |
+| Deployed commit match | PASS | Live homepage SHA-256 identical to GitHub `main` `reconcile/static/index.html`; live `/api/benchmark` exactly equals committed `bench/results.json` (trials=20) |
+| Docker/container inspection | BLOCKED | No VPS/SSH access was provided for this verification; app health is proven indirectly via HTTPS/Traefik responses (`server: uvicorn`) |
+| All 7 scenarios (API) | PASS | Bounded API script: 17/18 checks passed (only Secure-cookie flag failed, below). Success/lost-response/timeout-before/crash/duplicate = CONFIRMED with 1 simulated refund effect; notification = ESCALATED with 1 simulated notification + queue=1; conflicting payload = OPEN with `conflict_error` and queue=1; timeout-before retry gate allowed with 2 attempts; crash recovery recorded UNKNOWN |
+| Duplicate prevention / safe retry | PASS | Lost-response and duplicate scenarios kept refund effect count at 1; timeout-before proved no effect then allowed exactly one retry to 1 total effect; unsafe/ambiguous paths blocked retry |
+| Browser scenarios (desktop) | PASS | Headless Chrome via select+Run: all 7 settled with expected outcome/cards/flow; 0 JS exceptions/console errors |
+| Rapid switching | FAIL (P2) | Under public latency, changing the select while **Run scenario** is disabled can leave the selector showing a later scenario while the settled result still shows the earlier one (diagnostic final: selected `conflicting_payload`, result `payment_success`). Sequential runs are correct; likely fix is to disable the select while busy or queue/auto-run the latest selection (not changed here) |
+| Responsive layouts | PASS | Screenshots inspected at 1440/1280/768/390px; no horizontal overflow (`scrollWidth == innerWidth`); benchmark rendered 5 rows at each width |
+| Session isolation | PASS | Independent cookie jars: owner jar queue=1/ops present, stranger jar queue=0/ops=[] |
+| Unauthorized admin | PASS | `POST /api/resolve` without a token rejected (`403`) from both owner and stranger sessions; escalated operation remained queued (no state change) |
+| Authenticated admin resolve | BLOCKED | No credentials were provided/requested. The deployed `403 admin token required…` branch also indicates `RECONCILE_ADMIN_TOKEN` is unset live, so remote UI resolve needs that env var set + redeploy, then retest with the token entered locally by the operator |
+| Secure cookie | FAIL (P1 config) | Session cookie has `HttpOnly` + `SameSite=lax` but **no `Secure` flag** on HTTPS — set `RECONCILE_SECURE_COOKIES=1` in Coolify and redeploy |
+| Origin validation | PASS | Single bounded cross-origin POST (`Origin: https://evil.example`) rejected `403 origin_rejected` |
+| Rate limiting | BLOCKED (config-only evidence) | No load test was performed (per constraints). Code default is 300 mutating requests/min/IP; live threshold was not proven without disruptive traffic |
+| AI disabled by default | PASS | `ai.py` requires both `use_ai=True` and `RECONCILE_AI_ENABLED=1`; the deployed dashboard exposes no AI/propose endpoint and `/api/status` has no AI keys. Live env value itself is not directly readable |
+| “local demo” label | FAIL (P2 cosmetic) | The header text is hard-coded in the static JS (`setNotice("local demo")` on successful refresh), not an environment misconfiguration; deployed bytes match GitHub `main`. Recommend renaming to e.g. “live demo” in a future approved change |
+| MCP vs web dashboard | PASS (distinct) | Local standalone MCP stdio test passes (1 passed) against `python -m reconcile.mcp_server`; the deployed web service is the FastAPI dashboard only — MCP stdio is not exposed publicly |
+| Docs / license / benchmark evidence | PASS | GitHub README renders with simulated-provider disclosures and clear benchmark names; MIT license detected (`Copyright (c) 2026 Mangal Soren`); benchmark evidence equals committed results |
+
+**Issues by severity**
+
+- **P0:** none observed.
+- **P1 (deployment config, fix before judging if possible):** set `RECONCILE_SECURE_COOKIES=1` and set a strong `RECONCILE_ADMIN_TOKEN` in Coolify, redeploy, then retest cookie `Secure` flag and an authenticated resolve entered by the operator (never in chat/git). Without the admin token, remote escalation resolve returns `403` for everyone.
+- **P2:** rapid-switch selection/result mismatch under latency (disable select while busy or queue latest); hard-coded “local demo” label on the public site.
+- **BLOCKED evidence:** container/Docker internals (no VPS access), authenticated admin success (no credentials by design), live rate-limit threshold (no load test), full Docker image build log from origin (local Docker CLI unavailable).
+
+**GO / NO-GO:** **Conditional GO for hackathon submission** — the public demo, scenarios, benchmark, and safety behavior work on the deployed commit. Prefer fixing the two P1 env vars + redeploy first (minutes) so Secure cookies and UI resolve work; do not claim production readiness — simulated providers only.
+
+## Post-env-fix re-verification + P2 closure (2026-12-12)
+
+- Live after Coolify env changes: HTTPS redirect/cert still PASS; session cookie now includes `Secure` (plus HttpOnly/SameSite=Lax); unauthorized resolve now returns `401` (admin token configured) with no state change. Bounded API acceptance: **18/18 pass**.
+- P2 static fixes: header/refresh label now reads **Live demo**, and the scenario select is disabled while a run is in progress (`scenarioSelect.disabled = busy`), preventing selector/result mismatch during rapid switching.
+- Regression: Ruff clean; pytest **79 passed**; standalone MCP **1 passed**; benchmark regenerated (exit 0) with local endpoint equality.
+- Browser (local fixed UI): all 7 scenarios settled correctly; disabled-aware rapid sampler 77 samples/0 mismatches/0 JS exceptions; responsive widths clean. Live site needs a Coolify redeploy to pick up these P2 fixes; authenticated admin resolve remains a manual operator step (token entered only in the user's browser).
 
 ## Not yet verified (PENDING)
 

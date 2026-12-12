@@ -33,7 +33,7 @@
         "unresolved_rate": 0.0,
         "escalated_rate": 0.0,
         "avg_retries": 0,
-        "avg_latency_ms": 0.123
+        "avg_latency_ms": 0.12
       }
     },
     "payment_timeout_before": {
@@ -68,7 +68,7 @@
         "unresolved_rate": 0.0,
         "escalated_rate": 0.0,
         "avg_retries": 1,
-        "avg_latency_ms": 0.148
+        "avg_latency_ms": 0.149
       }
     },
     "payment_no_native_lost_response": {
@@ -103,7 +103,7 @@
         "unresolved_rate": 0.0,
         "escalated_rate": 0.0,
         "avg_retries": 0,
-        "avg_latency_ms": 0.118
+        "avg_latency_ms": 0.111
       }
     },
     "notification_lost_response": {
@@ -173,7 +173,7 @@
         "unresolved_rate": 0.0,
         "escalated_rate": 0.0,
         "avg_retries": 1,
-        "avg_latency_ms": 0.094
+        "avg_latency_ms": 0.095
       }
     }
   }
