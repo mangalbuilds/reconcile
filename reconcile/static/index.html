@@ -146,6 +146,9 @@
     .muted { color: var(--muted); }
     .bench-good { color: var(--green); font-weight: 600; }
     .bench-bad { color: var(--red); font-weight: 600; }
+    .bench-outcome { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 2px; }
+    .bench-agg { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; }
+    .bench-agg strong { color: var(--text); font-weight: 600; }
     pre { margin: 0; padding: 14px 20px; height: 280px; overflow: auto; font: 12px/1.55 var(--mono); color: #d4d4d8; background: #0d0d0d; }
     code { font-family: var(--mono); overflow-wrap: anywhere; }
     .queue-actions { white-space: nowrap; }
@@ -288,7 +291,7 @@
           <p class="sub">Generated results served from <code>bench/results.json</code>. A = naive retry, B = native idempotency only, C = Reconcile.</p>
         </div>
         <div class="bench-wrap" id="benchmarkBody"><div class="empty">Loading generated benchmark results…</div></div>
-        <div class="footnote">Duplicates are shown as trials with duplicates / trials. Latency is harness-only and recorded in TEST_RESULTS.md.</div>
+        <div class="footnote">Duplicates are trials with duplicates / trials. Outcome shows confirmed / unresolved from the generated results; escalated operations are included in unresolved, not additional. A/B “confirmed” means a provider success response; C “confirmed” means ledger CONFIRMED. Latency is harness-only and recorded in TEST_RESULTS.md.</div>
       </section>
 
       <section class="panel panel-pad" id="architecture" aria-labelledby="architecture-title">
@@ -602,14 +605,40 @@
 
     function renderBenchmark(payload) {
       const scenarios = payload?.scenarios || {};
+      const dup = (x) => `${x.trials_with_duplicate ?? "—"}/${x.trials ?? "—"}`;
+      const dupClass = (x) => Number(x.total_duplicates || 0) > 0 ? "bench-bad" : "bench-good";
+      const outcome = (x) => `${pct(x.confirmed_rate)} confirmed · ${pct(x.unresolved_rate)} unresolved`;
+      const cell = (x) => `<td class="${dupClass(x)}">${esc(dup(x))}<span class="bench-outcome">${esc(outcome(x))}</span></td>`;
       const rows = Object.entries(scenarios).map(([name, approaches]) => {
         const a = approaches.A || {}; const b = approaches.B || {}; const c = approaches.C || {};
-        const dup = (x) => `${x.trials_with_duplicate ?? "—"}/${x.trials ?? "—"}`;
-        const dupClass = (x) => Number(x.total_duplicates || 0) > 0 ? "bench-bad" : "bench-good";
-        return `<tr><td>${esc(benchName(name))}</td><td class="${dupClass(a)}">${esc(dup(a))}</td><td class="${dupClass(b)}">${esc(dup(b))}</td><td class="${dupClass(c)}">${esc(dup(c))}</td><td>${esc(pct(c.confirmed_rate))}</td><td>${esc(pct(c.unresolved_rate))}</td><td>${esc(pct(c.escalated_rate))}</td></tr>`;
+        return `<tr><td>${esc(benchName(name))}</td>${cell(a)}${cell(b)}${cell(c)}<td>${esc(pct(c.escalated_rate))}</td></tr>`;
       }).join("");
+
+      const totals = {};
+      for (const key of ["A", "B", "C"]) {
+        totals[key] = { trials: 0, dup: 0, conf: 0, unres: 0, esc: 0 };
+        for (const approaches of Object.values(scenarios)) {
+          const x = approaches[key] || {};
+          const trials = Number(x.trials || 0);
+          totals[key].trials += trials;
+          totals[key].dup += Number(x.trials_with_duplicate || 0);
+          totals[key].conf += Math.round(Number(x.confirmed_rate || 0) * trials);
+          totals[key].unres += Math.round(Number(x.unresolved_rate || 0) * trials);
+          totals[key].esc += Math.round(Number(x.escalated_rate || 0) * trials);
+        }
+      }
+      const rate = (n, d) => d ? pct(n / d) : "—";
+      const agg = totals.A.trials
+        ? `<div class="bench-agg"><span><strong>Aggregate (${totals.A.trials} trials each):</strong></span>` +
+          ["A", "B", "C"].map((k) => {
+            const t = totals[k];
+            const esc = k === "C" ? ` · ${rate(t.esc, t.trials)} escalated` : "";
+            return `<span>${k}: ${t.dup}/${t.trials} duplicate trials · ${rate(t.conf, t.trials)} confirmed · ${rate(t.unres, t.trials)} unresolved${esc}</span>`;
+          }).join("") + `</div>`
+        : "";
+
       $("benchmarkBody").innerHTML = rows
-        ? `<table class="bench-table"><thead><tr><th>Scenario</th><th>A duplicates</th><th>B duplicates</th><th>C duplicates</th><th>C confirmed</th><th>C unresolved</th><th>C escalated</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `${agg}<table class="bench-table"><thead><tr><th>Scenario</th><th>A duplicates</th><th>B duplicates</th><th>C duplicates</th><th>C escalated</th></tr></thead><tbody>${rows}</tbody></table>`
         : '<div class="empty">No benchmark scenarios in the generated results file.</div>';
       $("benchmarkBody").dataset.trials = payload?.trials ?? "—";
     }

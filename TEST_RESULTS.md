@@ -413,10 +413,79 @@ allowed then CONFIRMED (2 attempts), ambiguous notification ESCALATED →
 retry blocked → human resolve CONFIRMED (attempt history remains UNKNOWN).
 Local MCP stdio is distinct from the deployed FastAPI web dashboard.
 
+## Final production verification (Coolify/Traefik, 2026-12-12)
+
+Live target `https://reconcile.vancegrowth.pro` at GitHub `main` @ `0542de0`.
+Bounded, non-destructive checks only; no token was requested or printed.
+
+| Area | Verdict | Evidence |
+|---|---|---|
+| HTTPS redirect + certificate | PASS (VERIFIED) | HTTP→HTTPS `302`; Let’s Encrypt cert for the host, valid 2026-12-12 → 2027-03-12, SAN matches |
+| `/healthz` + security headers | PASS (VERIFIED) | `/healthz` 200 ok; CSP/nosniff/frame/referrer/permissions/no-store present |
+| Secure session cookie | PASS (VERIFIED) | `Set-Cookie` now includes `HttpOnly; SameSite=lax; Secure` (value redacted in logs) |
+| Public APIs | PASS (VERIFIED) | Scenarios list correct; POST-only demo (`GET` → `405`); docs/openapi `404` |
+| Deployed-commit match | PASS (VERIFIED) | Live homepage SHA-256 identical to GitHub `main` static file (includes “Live demo”); live `/api/benchmark` exactly equals committed `bench/results.json` |
+| Docker/container internals | BLOCKED | No VPS/SSH access in this session; runtime health is proven indirectly via HTTPS/Traefik responses (`server: uvicorn`). Local Docker CLI remains unavailable, so no local image-build claim is made |
+| All 7 scenarios (API) | PASS (VERIFIED) | Bounded script 18/18: success/lost/timeout/crash/duplicate CONFIRMED with exactly 1 refund effect each (timeout-before: retry allowed, 2 attempts); notification ESCALATED, 1 notification, queue=1; conflicting OPEN with `conflict_error`, queue=1 |
+| Duplicate prevention / safe retry | PASS (VERIFIED) | Lost-response readback found=1 with 1 effect; timeout-before proved no effect then exactly 1 retry effect |
+| Browser scenarios + rapid switching | PASS (VERIFIED) | CDP select+Run: all 7 settled correctly; disabled-aware rapid sampler 77 samples, 0 mismatches, 0 JS exceptions/console errors; screenshots inspected at 1440/1280/768/390px with no horizontal overflow |
+| Session isolation | PASS (VERIFIED) | Independent jars: owner queue=1, stranger queue=0/ops=[] |
+| Unauthorized admin | PASS (VERIFIED) | Resolve without token rejected `401` from owner and stranger sessions; no state change |
+| Authenticated admin resolve | BLOCKED | Manual operator step only (token entered in the user’s browser; never requested/exposed/logged here) |
+| Origin validation | PASS (VERIFIED) | Single cross-origin POST rejected `403 origin_rejected` |
+| Rate limiting | BLOCKED (threshold) | Code default 300 mutating req/min; live threshold not proven (no load test, per constraints) |
+| AI disabled by default | PASS (VERIFIED surface) | Dashboard exposes no AI/propose endpoint and status has no AI keys; `ai.py` requires both `use_ai` and `RECONCILE_AI_ENABLED=1`. Live env value itself is not directly readable (**INFERRED** from behavior/code) |
+| “local demo” label | PASS after fix (VERIFIED) | Live homepage now shows “Live demo” (hash matches `main`); it was hard-coded frontend text, not an env misconfiguration |
+| MCP vs web | PASS (VERIFIED, distinct) | Local standalone MCP stdio test passes (1 passed) via `python -m reconcile.mcp_server`; deployed web service is FastAPI dashboard only — MCP stdio is not exposed publicly |
+| Docs / license / benchmark | PASS (VERIFIED) | README simulated/benchmark/MCP-local disclosures present; MIT license detected on GitHub; benchmark UI/API equals committed results |
+
+**Benchmark display proposal (not implemented — awaiting approval):** the
+generated JSON already contains `confirmed_rate`, `unresolved_rate`, and
+`escalated_rate` for **all three** strategies, but the UI only surfaces C’s
+outcome columns. Actual data (trials with duplicates / confirmed / unresolved /
+escalated): lost-response A 20/20·100%·0%·0%, B 0/20·100%·0%·0%, C 0/20·100%·0%·0%;
+timeout-before all 0/20·100%·0%·0%; no-native A 20/20·100%·0%·0%, B 0/20·0%·100%·0%,
+C 0/20·100%·0%·0%; notification A 20/20·100%·0%·0%, B 0/20·0%·100%·0%,
+C 0/20·0%·100%·100% escalated; duplicate A 20/20·100%·0%·0%, B/C 0/20·100%·0%·0%.
+Minimal fairer display: keep the 5-row table, enrich each A/B/C duplicate cell
+with its outcome (e.g. “20/20 trials · 100% confirmed”, “0/20 · 100% unresolved”,
+C adds “· 100% escalated” for notification), and footnote that A/B “confirmed”
+means a provider success response while C “confirmed” means ledger CONFIRMED.
+No new metrics, methodology unchanged, ~10-line `renderBenchmark` change.
+Worthwhile: **yes (P2 presentation)** — it prevents the misleading impression
+that A/B never confirm and makes B’s no-replay unresolved cases explicit.
+
+**GO / NO-GO:** **Conditional GO upgraded to GO for hackathon submission**
+(simulated demo scope) — P1 env issues are fixed live (Secure cookie + admin
+token configured, unauthorized `401`), all scenarios/benchmark/browser checks
+pass, and the deployed bytes match `main`. Remaining non-blocking items:
+manual authenticated-resolve confirmation by the operator, Docker/container
+inspection (no access), benchmark A/B outcome display (proposal above, needs
+approval + redeploy), demo video/slides, and organizer unknowns. Do not claim
+production readiness — simulated providers only.
+
+### Benchmark presentation improvement (2026-12-12, implemented)
+
+The dashboard table previously showed duplicates for A/B/C but
+confirmed/unresolved/escalated only for C, even though the generated JSON
+already contains all three rates for every strategy. The presentation now
+shows confirmed/unresolved under **each** strategy’s duplicate cell plus a
+compact aggregate strip derived programmatically from the trial counts
+(A: 80/100 duplicate trials · 100% confirmed · 0% unresolved; B: 0/100 · 60%
+confirmed · 40% unresolved; C: 0/100 · 80% confirmed · 20% unresolved ·
+20% escalated). Footnote clarifies that A/B “confirmed” means a provider
+success response, C “confirmed” means ledger CONFIRMED, and escalated is a
+subset of unresolved. No benchmark methodology or metrics were changed;
+local browser verification confirmed 5 rendered rows, the aggregate strip,
+and clear scenario names with no console errors. Live adoption requires the
+next Coolify redeploy of this commit.
+
 ## Not yet verified (PENDING)
 
-- Docker image build/run (Docker CLI is not installed in this environment;
-  `Dockerfile` and `DEPLOYMENT.md` are written but the image was not built here).
+- Docker image build/run locally (Docker CLI is not installed in this environment).
+  The Coolify build is evidenced indirectly by the live HTTPS application and
+  commit-matched static/benchmark bytes; container internals were not inspected
+  (no VPS access in the verification session).
 - Real network/API latency and real provider idempotency/readback freshness behavior.
 - Production multi-tenant security and reverse-proxy rate-limit behaviour.
 - Public submission readiness: the product git repository has no commits or
