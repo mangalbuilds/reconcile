@@ -281,7 +281,7 @@
       </div>
 
       <details>
-        <summary>Evidence timeline <span>backend events</span></summary>
+        <summary>Evidence timeline <span>backend events · reconstructed steps marked</span></summary>
         <div class="details-body"><div class="timeline" id="timeline" aria-live="polite"></div></div>
       </details>
 
@@ -451,6 +451,22 @@
       return { tone: "info", title: op.state, text: "See the evidence timeline below for the backend events." };
     }
 
+    // The ledger stores only each attempt's current state, not a transition
+    // history. The engine sets failure_reason="readback_confirmed" only when
+    // readback confirms an attempt that was UNKNOWN (its response never
+    // arrived). With a found verification for that attempt and no
+    // crash-recovery classification for it, the lost response is reconstructed
+    // from that backend evidence — it is not a literally persisted event.
+    function recoveredUnknownAttempt(data, attempt) {
+      return Boolean(attempt && (data?.extra?.recovered || []).some((r) => r.state === "UNKNOWN" && r.attempt_id === attempt.attempt_id));
+    }
+
+    function lostResponseAttempt(data, attempt) {
+      if (!attempt || attempt.state !== "SUCCEEDED" || attempt.failure_reason !== "readback_confirmed") return false;
+      if (recoveredUnknownAttempt(data, attempt)) return false;
+      return (data?.result?.verifications || []).some((v) => v.attempt_id === attempt.attempt_id && v.found);
+    }
+
     function flowNodes(data) {
       const op = data?.result?.operation;
       const extra = data?.extra || {};
@@ -462,6 +478,8 @@
 
       let provider = { detail: "Waiting", state: "idle" };
       if (conflict) provider = { detail: "Rejected before dispatch", state: "bad" };
+      else if (lostResponseAttempt(data, lastAttempt)) provider = { detail: "Response lost", state: "warn" };
+      else if (recoveredUnknownAttempt(data, lastAttempt)) provider = { detail: "Recovered — outcome uncertain", state: "warn" };
       else if (lastAttempt?.state === "SUCCEEDED") provider = { detail: /semantic_mismatch/.test(lastAttempt.failure_reason || "") ? "Response mismatch" : "Response received", state: /semantic_mismatch/.test(lastAttempt.failure_reason || "") ? "bad" : "done" };
       else if (lastAttempt?.state === "FAILED") provider = { detail: lastAttempt.failure_reason || "No effect", state: "warn" };
       else if (lastAttempt?.state === "UNKNOWN") provider = { detail: "Response lost", state: "warn" };
@@ -511,19 +529,31 @@
       const extra = data?.extra || {};
       const steps = [];
       if (op) steps.push(step("Intent persisted", `${op.tool} · ${op.entity} → ${op.target}${op.amount != null ? ` · ${op.amount}` : ""}. Recorded before dispatch.`, "info", op.created_at));
+      const verifications = data?.result?.verifications || [];
+      const emittedVerifications = new Set();
+      const verificationStep = (verification) => step("Readback verification", verification.found ? "Authoritative readback found the simulated effect and it matched the intent." : "Authoritative readback found no simulated effect.", verification.found ? "ok" : "info", verification.created_at);
       (data?.result?.attempts || []).forEach((attempt, index) => {
         steps.push(step(`Attempt ${index + 1} dispatched`, "Claim acquired; send marker persisted before the provider call.", "info", attempt.created_at));
         const reason = attempt.failure_reason ? ` (${attempt.failure_reason})` : "";
-        if (attempt.state === "SUCCEEDED") steps.push(step("Provider responded", /semantic_mismatch/.test(attempt.failure_reason || "") ? `Response did not match the intent${reason}.` : "Response received; semantic check applied.", /semantic_mismatch/.test(attempt.failure_reason || "") ? "bad" : "ok", attempt.updated_at));
+        const recoveredForAttempt = (extra.recovered || []).filter((r) => r.attempt_id === attempt.attempt_id);
+        const recoveredUnknown = recoveredForAttempt.some((r) => r.state === "UNKNOWN");
+        if (lostResponseAttempt(data, attempt)) {
+          steps.push(step("Response lost — outcome uncertain", "Reconstructed from backend evidence (attempt outcome readback_confirmed with a found verification; the ledger stores current state, not a transition history): the provider response never arrived, so do not retry blindly — readback decides.", "warn", attempt.updated_at));
+        } else if (attempt.state === "SUCCEEDED" && recoveredUnknown) {
+          // Crash recovery, not a lost response: no provider response was ever
+          // received or assessed. The recovery step below covers this attempt;
+          // the readback verification that follows confirms the outcome.
+        } else if (attempt.state === "SUCCEEDED") steps.push(step("Provider responded", /semantic_mismatch/.test(attempt.failure_reason || "") ? `Response did not match the intent${reason}.` : "Response received; semantic check applied.", /semantic_mismatch/.test(attempt.failure_reason || "") ? "bad" : "ok", attempt.updated_at));
         else if (attempt.state === "FAILED") steps.push(step("No-effect failure", `Backend recorded a definitive no-effect failure${reason}.`, "warn", attempt.updated_at));
         else if (attempt.state === "UNKNOWN") steps.push(step("Response lost — outcome uncertain", `The attempt may have reached the provider${reason}. Do not retry blindly.`, "warn", attempt.updated_at));
         else if (attempt.state === "ABORTED") steps.push(step("Recovered as not sent", `Recovery found no send marker${reason}.`, "ok", attempt.updated_at));
         else steps.push(step(`Attempt ${attempt.state}`, `Backend attempt state: ${attempt.state}${reason}.`, "info", attempt.updated_at));
+        recoveredForAttempt.forEach((recovered) => steps.push(step("Crash recovery classified attempt", `Recovered state: ${recovered.state}.`, recovered.state === "UNKNOWN" ? "warn" : "ok", "")));
+        verifications.forEach((verification, vi) => {
+          if (verification.attempt_id === attempt.attempt_id) { emittedVerifications.add(vi); steps.push(verificationStep(verification)); }
+        });
       });
-      (data?.result?.verifications || []).forEach((verification) => {
-        steps.push(step("Readback verification", verification.found ? "Authoritative readback found the simulated effect and it matched the intent." : "Authoritative readback found no simulated effect.", verification.found ? "ok" : "info", verification.created_at));
-      });
-      (extra.recovered || []).forEach((recovered) => steps.push(step("Crash recovery classified attempt", `Recovered state: ${recovered.state}.`, recovered.state === "UNKNOWN" ? "warn" : "ok", "")));
+      verifications.forEach((verification, vi) => { if (!emittedVerifications.has(vi)) steps.push(verificationStep(verification)); });
       if (extra.retry_decision) steps.push(step("Retry gate decision", extra.retry_decision.allowed ? `Retry allowed: ${extra.retry_decision.reason}.` : `Retry blocked: ${extra.retry_decision.reason}.`, extra.retry_decision.allowed ? "ok" : "warn", ""));
       if (extra.conflict_error) steps.push(step("Conflicting payload rejected", String(extra.conflict_error), "bad", ""));
       if (op) {
