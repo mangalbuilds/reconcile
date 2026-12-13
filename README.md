@@ -1,23 +1,45 @@
-# Reconcile — MCP Action Safety Kit
+<p align="center">
+  <img src="assets/reconcile-cover.png" alt="Reconcile — Verify before retrying" width="100%">
+</p>
 
-Reconcile is a reusable MCP toolkit that helps AI agents avoid duplicate
-external side effects in covered scenarios when an action's outcome is ambiguous
-(timeout, dropped response, crash). It is built for the **Agent Stack 48**
-hackathon, track **Tools & Toolkits for AI Agents**.
+<h1 align="center">Reconcile — MCP Action Safety Kit</h1>
 
-Simulated services only. No real payments and no real notifications are sent.
+<p align="center">
+  A safety layer between AI agents and their tools that reduces the risk of duplicate actions when responses are lost.
+</p>
 
-## The problem
+<p align="center">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-10b981?style=for-the-badge&logo=python&logoColor=white">
+  <img alt="MCP SDK 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-10b981?style=for-the-badge">
+  <img alt="86 tests passing" src="https://img.shields.io/badge/tests-86%20passing-10b981?style=for-the-badge">
+  <img alt="MIT License" src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge">
+</p>
 
-When an agent calls a mutating tool and loses the response, it cannot know
-whether the action happened. Retrying can duplicate the effect; not retrying can
-leave the action incomplete. Reconcile makes that uncertainty explicit and safe:
+<p align="center">
+  <strong><a href="https://reconcile.vancegrowth.pro">▸ Live demo</a></strong> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#benchmark">Benchmark</a> ·
+  <a href="#mcp-integration">MCP integration</a> ·
+  <a href="TEST_RESULTS.md">Test evidence</a> ·
+  <a href="DEPLOYMENT.md">Deployment</a>
+</p>
 
-- persist intent **before** dispatch;
-- treat a lost response as `UNKNOWN`, never automatic `FAILED`;
-- verify with authoritative readback when available;
-- block unsafe retries of irreversible actions;
-- escalate unverifiable outcomes to a human.
+> **Simulated providers only.** No real payments and no real notifications are sent. The MCP server is a **local-only stdio** integration; the deployed site is the demo dashboard and its HTTP API.
+
+Built for **Agent Stack 48** (LabLab), track **Tools & Toolkits for AI Agents**.
+
+---
+
+## The problem: one request, two refunds?
+
+Imagine an AI agent asks a payment tool for one refund. The refund happens — but the response is lost on the way back.
+
+Now the agent has two bad options:
+
+- **Retry** → if the first refund actually landed, the customer is refunded **twice**.
+- **Don't retry** → the action may stay **unresolved** forever.
+
+A lost response means the outcome is **UNKNOWN** — not "failed". Reconcile makes that uncertainty explicit and safe: persist intent *before* dispatch, verify with evidence when available, never retry blindly, and escalate what cannot be verified to a human.
 
 ## What it does
 
@@ -26,40 +48,68 @@ leave the action incomplete. Reconcile makes that uncertainty explicit and safe:
 | Persist intent before dispatch | SQLite ledger write in `engine.begin` before any adapter call |
 | Stable identities / idempotency keys | HMAC-signed operation tokens bound to canonical intent |
 | Durable action ledger | SQLite WAL: operations, attempts, claims, verifications, queue |
-| Duplicate / conflicting payload detection | Same client key + different payload is rejected; cross-operation conflicts flagged |
-| Ambiguous failure handling | `TimeoutBeforeExecution` vs `TimeoutAfterExecution` -> `FAILED` vs `UNKNOWN` |
+| Duplicate / conflicting payload detection | Same token + different payload is rejected; cross-operation conflicts flagged |
+| Ambiguous failure handling | `TimeoutBeforeExecution` vs `TimeoutAfterExecution` → `FAILED` vs `UNKNOWN` |
 | Readback verification | Non-mutating readback adapter; verification events stored separately |
 | Human review | Escalation queue for irreversible/ambiguous/mismatched outcomes |
 | Crash recovery | Attempts recovered as `ABORTED` (no send marker) or `UNKNOWN` (may have sent) |
-| Working MCP tools | Official MCP Python SDK (`mcp` 2.x `MCPServer`) over stdio |
+| Working MCP tools | Official MCP Python SDK (`mcp` 2.3.0, `MCPServer`) over stdio |
+
+## Live dashboard
+
+| Lost payment response → **Confirmed** (1 effect, no second refund) | Ambiguous notification → **Human escalation** (no readback exists) |
+|---|---|
+| <img src="assets/dashboard-confirmed.png" alt="Dashboard: lost payment response confirmed by readback with one effect" width="100%"> | <img src="assets/dashboard-escalated.png" alt="Dashboard: ambiguous notification escalated to the human review queue" width="100%"> |
+
+Try it yourself: **[reconcile.vancegrowth.pro](https://reconcile.vancegrowth.pro)**
 
 ## Architecture
 
-```
-Unmodified MCP client
-        │ stdio (MCP)
-        ▼
-Reconcile MCP server (MCPServer, official Python SDK)
-        │
-        ├── identity: HMAC intent-bound operation tokens
-        ├── SQLite ledger: operations · attempts · claims · verifications · queue
-        ├── conflict gate + retry policy + state machines
-        ├── dispatcher ──► simulated refund API (readback)
-        │                 simulated notification API (no readback)
-        └── readback / verifier / human escalation
+```mermaid
+flowchart LR
+    subgraph Client["Unmodified MCP client"]
+        C["MCP client<br/>(stdio, local-only)"]
+    end
+    subgraph Safe["Reconcile safety layer"]
+        E["Safety engine<br/>tokens · conflict gate<br/>retry policy · state machines"]
+        L[("SQLite WAL ledger<br/>operations · attempts<br/>verifications · queue")]
+        E --- L
+    end
+    subgraph Prov["Simulated providers"]
+        R["Refund API<br/>(authoritative readback)"]
+        N["Notification API<br/>(no readback)"]
+    end
+    H["Human review queue<br/>(unverifiable outcomes)"]
+    C --> E --> R
+    E --> N
+    E -. escalate .-> H
 ```
 
-Operation states: `OPEN -> CONFIRMED | FAILED | ESCALATED` (human resolution may
-close `ESCALATED`). Attempt states: `CREATED -> ATTEMPTING -> DISPATCHED ->
-SUCCEEDED | FAILED | UNKNOWN | ABORTED`. A retry creates a new attempt; it does
-not reverse a terminal state.
+Operation states: `OPEN -> CONFIRMED | FAILED | ESCALATED` (human resolution may close `ESCALATED`). Attempt states: `CREATED -> ATTEMPTING -> DISPATCHED -> SUCCEEDED | FAILED | UNKNOWN | ABORTED`. A retry creates a new attempt; it does not reverse a terminal state.
+
+## Benchmark
+
+**300 simulated trials total — 100 per strategy** (5 scenarios × 20 trials). **A** = naive retry, **B** = native idempotency only (correctly implemented), **C** = Reconcile.
+
+| Strategy | Duplicate trials | Confirmed | Unresolved |
+|---|---:|---:|---:|
+| A · Naive retry | **80 / 100** | 100%\* | 0% |
+| B · Native idempotency only | 0 / 100 | 60%\* | **40%** |
+| **C · Reconcile** | **0 / 100** | **80%** (ledger) | **20%** (all escalated) |
+
+- Reconcile had **0/100 duplicate trials**, **80% ledger-confirmed**, **20% escalated** — a **50% relative reduction in unresolved outcomes vs B**.
+- \* For A/B, "confirmed" means the provider reported success (which can co-occur with a duplicate). For C, CONFIRMED means *ledger-confirmed from evidence*. Escalated ⊆ unresolved.
+- Effects are simulated; latency in the raw results is local harness wall-clock, not network latency.
+
+Full per-scenario table: [`bench/RESULTS.md`](bench/RESULTS.md) · Raw data: `bench/results.json`
+
+The "lost response without native replay" scenario is the honest C advantage: B has no provider replay to fall back on, so it ends unresolved; C confirms by readback.
 
 ## Quickstart
 
 Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.12 is pinned).
 
 ```bash
-cd product/reconcile   # omit this cd if this directory is the repository root
 uv sync
 
 # tests (86 passing)
@@ -76,7 +126,7 @@ uv run python -m uvicorn reconcile.dashboard:app --port 8791
 uv run python -m reconcile.mcp_server
 ```
 
-## Use it from an MCP client
+## MCP integration
 
 The MCP server runs locally over stdio (`python -m reconcile.mcp_server`); it is not exposed by the deployed web dashboard, which serves only the demo UI and its HTTP API.
 
@@ -84,7 +134,7 @@ The MCP server runs locally over stdio (`python -m reconcile.mcp_server`); it is
 {
   "mcpServers": {
     "reconcile": {
-      "command": "/absolute/path/product/reconcile/.venv/bin/python",
+      "command": "/absolute/path/to/reconcile/.venv/bin/python",
       "args": ["-m", "reconcile.mcp_server"],
       "env": { "RECONCILE_DB": "/tmp/reconcile.db" }
     }
@@ -92,7 +142,7 @@ The MCP server runs locally over stdio (`python -m reconcile.mcp_server`); it is
 }
 ```
 
-## MCP tools
+### MCP tools
 
 | Tool | Purpose |
 |---|---|
@@ -110,80 +160,71 @@ The MCP server runs locally over stdio (`python -m reconcile.mcp_server`); it is
 | `approve_safety_contract(tool, approved_by)` | Human approval gate |
 | `safety_contract_status(tool)` / `list_safety_contracts()` | Contract status |
 
-## Dashboard scenarios
+Reproducible end-to-end example (real stdio server, temp DB): `uv run python examples/mcp_demo.py`
 
-Open the dashboard and run: payment success, lost response -> readback, timeout
-before -> safe retry, crash -> recover -> verify, notification ambiguous ->
-escalate, duplicate request (check the run's effect counter), conflicting payload -> rejected.
+## Testing & engineering evidence
 
-## Dashboard hardening
+- **86 passing tests** (`uv run pytest -q`), Ruff clean — see [`TEST_RESULTS.md`](TEST_RESULTS.md) for the AC-1…15 evidence matrix against the simulated P0 scope.
+- **Adversarial suite:** concurrent duplicate workers, forged/tampered tokens, stale or missing readback, unsafe-retry blocks, conflict-gate bypass attempts, unauthorized admin resolution.
+- **Real crash recovery:** a subprocess is `SIGKILL`ed *after* the durable external effect; on restart it recovers as `UNKNOWN`, verifies by readback, and the effect count stays at **1**.
+- **Mutation testing:** 6 targeted mutations (unsafe-retry, semantic-bypass, freshness-bypass, conflict-gate, admin-bypass, provider-replay). Five were caught by unit tests. The sixth (disabled provider replay) initially survived unit tests, was caught by the benchmark (B duplicates jumped to 20), and was then closed with a direct regression test — all six are now detected.
+- **MCP integration:** standalone stdio test drives the real server with the official SDK `ClientSession`.
+- Deterministic core verified with the AI proposal disabled/unreachable (AC-10).
+
+## Dashboard scenarios & hardening
+
+Open the dashboard and run: payment success, lost response → readback, timeout before → safe retry, crash → recover → verify, notification ambiguous → escalate, duplicate request (check the run's effect counter), conflicting payload → rejected.
 
 - Demo runs are **POST-only** and isolated per random server-side session cookie.
 - Cross-origin mutations rejected; bodies capped; mutating calls rate limited.
 - `/healthz` for probes; CSP, `X-Frame-Options: DENY`, `nosniff`, no-store.
-- `/api/resolve` requires `X-Admin-Token` for remote clients when
-  `RECONCILE_ADMIN_TOKEN` is set.
-- Deployment: see [`DEPLOYMENT.md`](DEPLOYMENT.md) (Dockerfile + Coolify).
-
-## Benchmark (actual results)
-
-20 trials per approach per scenario. **A** = naive retry, **B** = native
-idempotency-only (correctly implemented), **C** = Reconcile. Effects are
-simulated; latency is harness wall-clock, not network latency.
-
-| Scenario | A duplicates | B duplicates | C duplicates | C confirmed |
-|---|---|---|---|---|
-| Payment — lost response, then readback | 20/20 trials | 0/20 | 0/20 | 100% |
-| Payment — timeout before dispatch | 0/20 | 0/20 | 0/20 | 100% |
-| Payment — lost response without native replay | 20/20 | 0/20 | 0/20 | 100% (B unresolved 100%) |
-| Notification — lost response, no readback | 20/20 | 0/20 | 0/20 | 0% (escalated 100%) |
-| Payment — duplicate request | 20/20 | 0/20 | 0/20 | 100% |
-
-Full table: [`bench/RESULTS.md`](bench/RESULTS.md). Raw data: `bench/results.json`.
-
-The “lost response without native replay” row is the honest C advantage: B has no
-provider replay to fall back on, so it ends unresolved; C confirms by readback.
+- `/api/resolve` requires `X-Admin-Token` for remote clients when `RECONCILE_ADMIN_TOKEN` is set.
+- Deployment: see [`DEPLOYMENT.md`](DEPLOYMENT.md) (Dockerfile + Coolify/Render).
 
 ## Minimal AI safety-contract proposal (P0-13)
 
 - Default is a **deterministic template** — no model required, AI disabled.
-- If `RECONCILE_AI_ENABLED=1` and a local Ollama endpoint is available, a draft
-  may be generated via `RECONCILE_OLLAMA_URL` / `RECONCILE_OLLAMA_MODEL`.
-- Drafts are schema-validated and stored with provenance. **Only a human can
-  approve** a contract; the AI never activates, confirms, retries or escalates.
-- The deterministic core test suite passes with AI disabled; see `TEST_RESULTS.md` for the AC-by-AC evidence matrix and remaining gaps.
+- If `RECONCILE_AI_ENABLED=1` and a local Ollama endpoint is available, a draft may be generated via `RECONCILE_OLLAMA_URL` / `RECONCILE_OLLAMA_MODEL`.
+- Drafts are schema-validated and stored with provenance. **Only a human can approve** a contract; the AI never activates, confirms, retries or escalates.
+- Approved contracts are recorded but not consumed by the deterministic engine.
 
-## Honest limitations
+## Honest limitations & roadmap
+
+**Limitations**
 
 - Simulated external services; not a production payment/notification integration.
-- Exactly-once execution is not guaranteed (and cannot be). Reconcile reduces
-  duplicate risk for covered tools/scenarios and escalates the rest.
+- Exactly-once execution is **not** guaranteed (and cannot be). Reconcile reduces duplicate risk for covered tools/scenarios and escalates the rest.
 - Readback is not universal; tools without it are escalated on ambiguity.
 - Benchmark latency is local harness time, not real network latency.
-- The dashboard is a hardened demo, not a multi-tenant production service:
-  sessions are in memory and rate limiting keys on the direct client address.
-- Docker deployment files are provided but the image was not built in this
-  environment (Docker CLI unavailable). See `TEST_RESULTS.md`.
+- The dashboard is a hardened demo, not a multi-tenant production service: sessions are in memory and rate limiting keys on the direct client address.
 - No claim of "world's first" or competitor-free operation.
 
-## Layout
+**Roadmap**
+
+- Real provider adapters with authoritative readback.
+- Durable multi-process/multi-host ledger backends.
+- Pluggable per-tool safety policies and richer evidence sources.
+
+## Repository layout
 
 ```
-product/reconcile/
+reconcile/          repository root
   reconcile/        engine, ledger, identity, states, simulated services,
                     runtime, MCP server, dashboard, AI contract proposal
   reconcile/static/ dashboard HTML/CSS/JS
+  assets/           cover + dashboard screenshots used above
+  examples/         reproducible MCP stdio demo
   tests/            core, adversarial (real SIGKILL), acceptance closure, MCP stdio, dashboard, AI (86 tests)
   bench/            A/B/C harness + actual results
   pyproject.toml    pinned via uv.lock
   Dockerfile        dashboard container
-  DEPLOYMENT.md     Coolify/VPS steps and env vars
-  LICENSE           MIT license (draft for approval)
+  DEPLOYMENT.md     deployment steps and env vars
+  LICENSE           MIT
   TEST_RESULTS.md   commands and observed output
 ```
 
-## Status
+## Author
 
-P0 core, MCP integration, adversarial/real-crash tests, benchmark, hardened
-dashboard, deployment files and the approval-gated AI proposal are implemented
-and tested locally. Next: demo video, slides, public repo and submission.
+Built by **Mangal Soren** — [github.com/mangalbuilds](https://github.com/mangalbuilds) · Live demo: [reconcile.vancegrowth.pro](https://reconcile.vancegrowth.pro)
+
+**Verify before retrying.**
